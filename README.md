@@ -1,9 +1,10 @@
 # Dynamic Island & Studio for Windows 11
 
 A **Material You (Material 3)** Dynamic Island and companion **Dynamic Island Studio** app
-for the Windows desktop: a dynamic tonal pill fused to the top edge of your screen that
-adapts its palette to your Windows accent colour and album artwork, expands into a 4-tab
-productivity hub, and comes with a full Material 3 desktop settings & control studio.
+for the Windows desktop: a deeply customizable tonal pill anchored to the **top or bottom**
+edge of your screen that adapts its palette to your Windows accent colour and album artwork,
+expands into a **5-tab productivity hub**, and comes with a full Material 3 desktop settings
+& control studio.
 
 Built with nothing but the in-box .NET Framework compiler and Win32/GDI+. No installer
 framework, no external packages, one lightweight executable.
@@ -30,21 +31,27 @@ Requirements: Windows 11 and the .NET Framework 4.x, which ships with Windows.
 
 ![Dynamic Island Studio](shots/studio-dashboard.png)
 
-## 4-Tab Expanded Island Hub
+## 5-Tab Expanded Island Hub
 
-Hover the pill (or press `Alt + I`) to open the Material You multi-tab hub:
+Hover or click the pill (configurable trigger & delays, or press `Alt + I`) to open the Material You multi-tab hub:
 
-- **Home**: display clock (optional seconds & 12h/24h), date, live **Weather** pill (Open-Meteo, no API key), battery chip, animated M3 waveform or **Album-Art Media Player** (Prev / Play-Pause / Next), expressive Volume & Brightness sliders, and a 5-button **Quick Actions Dock** (`DND`, `Shot`, `Mute`, `Lock`, `Studio`).
-- **Monitor**: live **CPU %**, **RAM % (GB)**, and **Network (Down/Up)** cards with smooth gradient sparklines, plus system uptime and status bar.
+- **Home**: display clock (optional seconds & 12h/24h), date, live **Weather** pill (Open-Meteo, no API key), battery chip, real-time **Audio-Reactive Visualizer** (`Bars`, `Wave`, `Dots`, or `Spectrum`) or **Album-Art Media Player** (Prev / Play-Pause / Next), expressive Volume & Brightness sliders, and a 6-button **Quick Actions Dock** (`DND`, `Awake`, `Shot`, `Mic`, `Lock`, `Studio`).
+- **Monitor**: live **CPU %**, **RAM % (GB)**, and **Network (Down/Up)** cards with smooth gradient sparklines, plus system uptime and battery bar.
 - **Tools**: built-in **Pomodoro Focus** timer with circular progress ring (Start/Pause, Reset, Skip), quick timers (`5m`, `15m`, `SW`), and a **Mini Calendar** with today highlighted + weather summary.
 - **Shelf**: real **File Drop Shelf** (drag & drop files onto the island from Explorer to pin them; click to open, `×` to remove) + **Clipboard History** (click any snippet to copy it right back).
+- **Notes**: persistent **Checklist** (click items to check/uncheck, `Clean` to clear completed tasks) + **Quick Sticky Note** synced with Studio (`notes.txt`).
 
 <p align="center">
   <img src="shots/expanded.png" width="420" alt="Home tab">
-  <img src="shots/expanded-media.png" width="420" alt="Dynamic album-art media tab">
+  <img src="shots/expanded-notes.png" width="420" alt="Notes and Checklist tab">
+  <img src="shots/theme-cyber-wave.png" width="420" alt="Cyberpunk theme with Wave visualizer and Neon glow">
+  <img src="shots/theme-bottom-dock.png" width="420" alt="Bottom Dock placement">
+  <img src="shots/idle-clock-weather.png" width="420" alt="Idle pill: Clock and Weather">
+  <img src="shots/idle-cpu-ram.png" width="420" alt="Idle pill: Live CPU and RAM">
   <img src="shots/expanded-monitor.png" width="420" alt="System Monitor tab">
   <img src="shots/expanded-tools.png" width="420" alt="Pomodoro and Mini Calendar tab">
   <img src="shots/expanded-shelf.png" width="420" alt="File Drop Shelf and Clipboard History">
+  <img src="shots/studio-appearance.png" width="420" alt="Dynamic Island Studio Appearance">
   <img src="shots/studio-light.png" width="420" alt="Dynamic Island Studio Light Mode">
 </p>
 
@@ -53,19 +60,19 @@ Hover the pill (or press `Alt + I`) to open the Material You multi-tab hub:
 Open Studio from the **`Studio`** button on the island, by left-clicking the tray icon, via
 the **Dynamic Island Studio** shortcut, or with `DynamicIsland.exe --settings`:
 
-- **Обзор (Dashboard)**: live interactive preview of the island in every mode + quick actions.
-- **Внешний вид (Appearance)**: 8 Material You themes (`Dynamic`, `OLED`, `Glass`, `Lavender`, `Emerald`, `Sunset`, `Ocean`, `Custom`), custom accent colour picker, Dark/Light Studio toggle, opacity slider, corner roundness, spring physics presets, seconds & 12h clock toggles.
-- **Экран и размер (Layout & Display)**: target monitor selector, resting width (`16–220 px`), expanded width (up to full screen), horizontal offset, and fullscreen behaviour (`FlatBar` / `Hide` / `Keep`).
-- **Модули (Modules)**: individual toggles for all 12 modules plus Weather city & °C/°F unit.
-- **Фокус и звук (Focus & Audio)**: manual & scheduled **Do Not Disturb**, synthesized Material sound effects with live testers, Pomodoro work/break durations, and configurable **global hotkeys** (`Alt+I`, `Alt+Shift+D`, `Alt+Shift+P`, `Alt+Shift+S`).
-- **Пульт (Live Console)**: launch timers, Pomodoro, stopwatch, alarms, custom notifications, and manage File Shelf & Clipboard History without touching the terminal.
+- **Обзор (Dashboard)**: live interactive preview of the island in all 7 modes (including `Notes`), **1-Click Style Profiles** (`Material You`, `Stealth OLED`, `Cyber Neon`, `Pro HUD`, `Нижний док`), and quick actions (`Раскрыть`, `DND`, `Awake`, `Микрофон`, `Скриншот`).
+- **Внешний вид (Appearance)**: **12 Material You themes** (`Dynamic`, `OLED`, `Glass`, `Lavender`, `Emerald`, `Sunset`, `Ocean`, `Custom`, `Sakura`, `Amber`, `Crimson`, `Cyberpunk`), custom accent **and custom shell surface colour** pickers, **Idle Pill Style** (`AccentDot`, `Clock`, `Clock+Weather`, `CPU/RAM`, `PureBlank`), **Border / Aura** (`Tonal`, `Glow`, `Neon`, `None`), **Visualizer Style** (`Bars`, `Wave`, `Dots`, `Spectrum`), opacity, shadow strength (`0–100%`), font scale (`85–120%`), corner roundness, spring physics presets, and Dark/Light Studio mode.
+- **Экран и размер (Layout & Display)**: **Top or Bottom screen edge (Bottom Dock)**, edge margin (`0–40 px`), resting & expanded width and height (`IdleHeight`, `OpenHeight`), horizontal offset, **Hover vs. Click activation**, custom open/close delays, default start tab, Quick Dock visibility toggle, target monitor selector, and fullscreen behaviour (`FlatBar` / `Hide` / `Keep`).
+- **Модули (Modules)**: individual toggles for all 14 modules (including **Notes** and **Audio-Reactive Visualizer** via CoreAudio peak metering) plus Weather city & °C/°F unit.
+- **Фокус и звук (Focus & Audio)**: manual & scheduled **Do Not Disturb**, **Caffeine (Keep Awake)** via Win32 `SetThreadExecutionState` to prevent sleep/screen-off, hardware **Mic Mute** toggle, synthesized Material sound effects with live testers, Pomodoro durations, and configurable **global hotkeys** (`Alt+I`, `Alt+Shift+D`, `Alt+Shift+P`, `Alt+Shift+S`).
+- **Пульт (Live Console)**: built-in **Notes Checklist & Sticky Note editor**, timers, Pomodoro, stopwatch, alarms, custom notifications, and File Shelf / Clipboard management.
 - **Система (System)**: Windows autostart toggle, export/import/reset `settings.ini`, and live diagnostics.
 
 ## What else it shows (Live Activities)
 
 | State | Appearance |
 |---|---|
-| Idle / DND | Material You tonal pill (shows a violet crescent when Do Not Disturb is active, or a mini ring when Pomodoro runs) |
+| Idle / DND / Awake | Configurable idle pill: Accent Dot (shows violet moon for DND, coffee cup for Keep Awake, or mini ring for Pomodoro), Clock, Clock + Weather, live CPU/RAM, or Pure Blank |
 | Track playing | rounded album art, track title, 3-bar tonal equalizer, draggable seek bar, tap right side to skip |
 | Microphone in use | warm orange tonal chip with microphone glyph (detaches left when combined with another state) |
 | Charging | green lightning + percentage (detaches right when combined with another state) |
@@ -75,7 +82,7 @@ the **Dynamic Island Studio** shortcut, or with `DynamicIsland.exe --settings`:
 | Bluetooth / Wi-Fi / Layout / App open | compact tonal pills and app icon tiles |
 | Screen locked | small padlock beside the island |
 
-More states are in [`shots/`](shots) — 50 PNGs rendered by the app itself.
+More states are in [`shots/`](shots) — 55 PNGs rendered by the app itself.
 
 ## Building
 

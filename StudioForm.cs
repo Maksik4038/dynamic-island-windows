@@ -414,7 +414,7 @@ namespace DynamicIsland
     {
         public StudioTheme Theme;
         private Settings previewSettings = new Settings();
-        private int previewMode = 1; // 0=Idle, 1=Home, 2=Monitor, 3=Tools, 4=Shelf, 5=Notify
+        private int previewMode = 1; // 0=Idle, 1=Home, 2=Monitor, 3=Tools, 4=Shelf, 5=Notes, 6=Notify
 
         public M3PreviewPanel(StudioTheme theme)
         {
@@ -473,6 +473,7 @@ namespace DynamicIsland
             using (Island isl = new Island(null))
                 using (SystemMonitorService sm = new SystemMonitorService(false))
                 using (WeatherService wx = new WeatherService(s.WeatherCity, false, false))
+                using (KeepAwakeService ka = new KeepAwakeService())
             {
                 sm.Enabled = false;
                 sm.SetPreview(28f, 62f, 9.9f, 16f, 2450f, 380f, new TimeSpan(5, 24, 0),
@@ -491,8 +492,16 @@ namespace DynamicIsland
                     });
                 PomodoroController pomo = new PomodoroController();
                 pomo.SetPreview(PomodoroPhase.Work, true, TimeSpan.FromMinutes(17).Add(TimeSpan.FromSeconds(42)), TimeSpan.FromMinutes(s.PomodoroWorkMin), 2);
+                NotesManager nm = new NotesManager();
+                nm.SetPreviewData(
+                    new NoteTodo[] {
+                        new NoteTodo { Text = "Настроить тему и визуализатор", Done = true },
+                        new NoteTodo { Text = "Проверить режим Нижнего дока", Done = false },
+                        new NoteTodo { Text = "Отправить отчёт команде", Done = false }
+                    },
+                    "Быстрая заметка:\nAlt+I — раскрыть остров\nAlt+Shift+D — DND");
 
-                isl.AttachFeatures(sm, wx, sh, pomo);
+                isl.AttachFeatures(sm, wx, sh, pomo, nm, ka);
                 isl.ViewW = Math.Max(500, width);
                 Settings clamped = s.Clone();
                 clamped.OffsetX = 0;
@@ -500,11 +509,19 @@ namespace DynamicIsland
                 isl.ApplySettings(clamped);
                 isl.SetSystemState(0.68f, false, 78, 86, false);
 
-                if (mode == 0) isl.PoseGeometry(clamped.IdleWidth, 38);
+                if (mode == 0)
+                {
+                    double idleW = clamped.IdleWidth;
+                    if (clamped.IdleStyle == IdlePillStyle.Clock) idleW = Math.Max(idleW, 92);
+                    else if (clamped.IdleStyle == IdlePillStyle.ClockWeather) idleW = Math.Max(idleW, 138);
+                    else if (clamped.IdleStyle == IdlePillStyle.CpuRam) idleW = Math.Max(idleW, 148);
+                    isl.PoseGeometry(idleW, clamped.IdleHeight);
+                }
                 else if (mode == 1) { isl.ActiveTab = IslandTab.Home; isl.Pose(true, false, 1.5); }
                 else if (mode == 2) { isl.ActiveTab = IslandTab.Monitor; isl.Pose(true, false, 1.5); }
                 else if (mode == 3) { isl.ActiveTab = IslandTab.Tools; isl.Pose(true, false, 1.5); }
                 else if (mode == 4) { isl.ActiveTab = IslandTab.Shelf; isl.Pose(true, false, 1.5); }
+                else if (mode == 5) { isl.ActiveTab = IslandTab.Notes; isl.Pose(true, false, 1.5); }
                 else
                 {
                     ActivityManager am = new ActivityManager();
@@ -525,7 +542,11 @@ namespace DynamicIsland
                         isl.Draw(lg, scale);
                     }
                     int ox = (width - layerW) / 2;
-                    int oy = mode == 0 ? (height / 2 - 26) : Math.Max(4, (height - layerH) / 2 + 4);
+                    int oy;
+                    if (clamped.Edge == ScreenEdge.Bottom)
+                        oy = Math.Max(4, height - layerH - 4);
+                    else
+                        oy = mode == 0 ? (height / 2 - 26) : Math.Max(4, (height - layerH) / 2 + 4);
                     g.DrawImageUnscaled(layer, ox, oy);
                 }
             }
@@ -546,17 +567,18 @@ namespace DynamicIsland
         private M3PreviewPanel previewPanel;
         private TextBox diagBox;
         private M3Switch swDndQuick;
+        private M3Switch swAwakeQuick;
 
         private static readonly string[] NavTitles = {
             "Обзор", "Внешний вид", "Экран и размер", "Модули", "Фокус и звук", "Пульт", "Система"
         };
         private static readonly string[] NavSubtitles = {
-            "Живой предпросмотр острова и быстрый статус",
-            "Material You палитра, прозрачность, углы, часы и физика",
-            "Монитор, размеры капсулы и поведение в полноэкранном режиме",
-            "Включение датчиков, погоды, полки файлов и буфера обмена",
-            "Не беспокоить по расписанию, звуки, Помодоро и горячие клавиши",
-            "Запуск таймеров, будильников, уведомлений и управление полкой",
+            "Живой предпросмотр, готовые стили в 1 клик и быстрый статус",
+            "12 тем Material You, цвет фона, рамки, визуализаторы, тени и шрифт",
+            "Верхний/нижний док, высота, триггеры, задержки и монитор",
+            "Датчики, погода, заметки, аудио-реактивность, полка и буфер",
+            "DND по расписанию, Caffeine (не спать), микрофон, звуки и Помодоро",
+            "Таймеры, уведомления, чек-лист заметок, стикеры и полка файлов",
             "Автозапуск, экспорт настроек и живая диагностика"
         };
 
@@ -567,8 +589,8 @@ namespace DynamicIsland
             theme = StudioTheme.Build(draft);
 
             Text = "Dynamic Island Studio";
-            Size = new Size(980, 690);
-            MinimumSize = new Size(860, 600);
+            Size = new Size(1000, 720);
+            MinimumSize = new Size(880, 620);
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
 
@@ -582,6 +604,7 @@ namespace DynamicIsland
             if (host == null) return;
             draft.CopyFrom(host.CurrentSettings);
             if (swDndQuick != null && !swDndQuick.IsDisposed) swDndQuick.Checked = draft.DndEnabled;
+            if (swAwakeQuick != null && !swAwakeQuick.IsDisposed) swAwakeQuick.Checked = draft.KeepAwakeEnabled;
             if (previewPanel != null && !previewPanel.IsDisposed) previewPanel.SetSettings(draft);
         }
 
@@ -704,7 +727,7 @@ namespace DynamicIsland
 
             // Footer version label
             using (SolidBrush dim = new SolidBrush(p.OnSurfaceVariant))
-                g.DrawString("v2.0 · Material 3", fSub, dim, 22, navRail.Height - 30);
+                g.DrawString("v2.1 · Material 3", fSub, dim, 22, navRail.Height - 30);
         }
 
         private void OnNavMouseDown(object sender, MouseEventArgs e)
@@ -747,6 +770,7 @@ namespace DynamicIsland
             previewPanel = null;
             diagBox = null;
             swDndQuick = null;
+            swAwakeQuick = null;
 
             FlowLayoutPanel stack = new FlowLayoutPanel();
             stack.FlowDirection = FlowDirection.TopDown;
@@ -828,15 +852,15 @@ namespace DynamicIsland
             previewPanel.SetSettings(draft);
             prevCard.Controls.Add(previewPanel);
 
-            string[] modes = { "Покой", "Главная", "Монитор", "Инструменты", "Полка", "Уведомление" };
-            int bw = (prevCard.Width - 36 - (modes.Length - 1) * 6) / modes.Length;
+            string[] modes = { "Покой", "Главная", "Монитор", "Таймер", "Полка", "Заметки", "Карточка" };
+            int bw = (prevCard.Width - 36 - (modes.Length - 1) * 5) / modes.Length;
             List<M3Button> modeBtns = new List<M3Button>();
             for (int i = 0; i < modes.Length; i++)
             {
                 int idx = i;
                 M3Button b = new M3Button(modes[i], theme, false);
                 b.Active = idx == 1;
-                b.SetBounds(18 + i * (bw + 6), 346, bw, 34);
+                b.SetBounds(18 + i * (bw + 5), 346, bw, 34);
                 b.Click += delegate
                 {
                     for (int k = 0; k < modeBtns.Count; k++) { modeBtns[k].Active = (k == idx); modeBtns[k].Invalidate(); }
@@ -846,11 +870,30 @@ namespace DynamicIsland
                 prevCard.Controls.Add(b);
             }
 
+            // 1-click Style Profiles
+            M3Card profCard = MakeCard(stack, "Готовые стили в 1 клик", "Мгновенно применяют тему, рамку, визуализатор, вид в покое и расположение", 118);
+            string[] pNames = { "Material You", "Stealth OLED", "Cyber Neon", "Pro HUD", "Нижний док" };
+            string[] pKeys = { "classic", "stealth", "cyber", "pro", "bottom" };
+            int pbw = (profCard.Width - 36 - (pNames.Length - 1) * 6) / pNames.Length;
+            for (int i = 0; i < pNames.Length; i++)
+            {
+                string pKey = pKeys[i];
+                M3Button bp = new M3Button(pNames[i], theme, i == 0);
+                bp.SetBounds(18 + i * (pbw + 6), 62, pbw, 36);
+                bp.Click += delegate
+                {
+                    draft.ApplyProfile(pKey);
+                    CommitChanges();
+                    ShowPage(activePage);
+                };
+                profCard.Controls.Add(bp);
+            }
+
             M3Card quickCard = MakeCard(stack, "Быстрое управление", "Моментальные действия для активного острова", 122);
             int qy = 64;
-            int qbw = (quickCard.Width - 36 - 18) / 4;
+            int qbw = (quickCard.Width - 36 - 24) / 5;
 
-            M3Button bOpen = new M3Button("Раскрыть остров", theme, true);
+            M3Button bOpen = new M3Button("Раскрыть", theme, true);
             bOpen.SetBounds(18, qy, qbw, 38);
             bOpen.Click += delegate { if (host != null) host.IslandRef.SetPinnedExpanded(true, IslandTab.Home); };
             quickCard.Controls.Add(bOpen);
@@ -867,22 +910,38 @@ namespace DynamicIsland
             };
             quickCard.Controls.Add(bDnd);
 
+            M3Button bAwake = new M3Button(draft.KeepAwakeEnabled ? "Awake: Вкл" : "Awake: Выкл", theme, false);
+            bAwake.Active = draft.KeepAwakeEnabled;
+            bAwake.SetBounds(18 + (qbw + 6) * 2, qy, qbw, 38);
+            bAwake.Click += delegate
+            {
+                draft.KeepAwakeEnabled = !draft.KeepAwakeEnabled;
+                bAwake.Text = draft.KeepAwakeEnabled ? "Awake: Вкл" : "Awake: Выкл";
+                bAwake.Active = draft.KeepAwakeEnabled;
+                CommitChanges();
+            };
+            quickCard.Controls.Add(bAwake);
+
+            M3Button bMic = new M3Button("Микрофон", theme, false);
+            bMic.SetBounds(18 + (qbw + 6) * 3, qy, qbw, 38);
+            bMic.Click += delegate { if (host != null) host.ToggleMicMute(); };
+            quickCard.Controls.Add(bMic);
+
             M3Button bShot = new M3Button("Скриншот", theme, false);
-            bShot.SetBounds(18 + (qbw + 6) * 2, qy, qbw, 38);
+            bShot.SetBounds(18 + (qbw + 6) * 4, qy, qbw, 38);
             bShot.Click += delegate { if (host != null) host.TakeScreenshotAction(); };
             quickCard.Controls.Add(bShot);
-
-            M3Button bCenter = new M3Button("По центру", theme, false);
-            bCenter.SetBounds(18 + (qbw + 6) * 3, qy, qbw, 38);
-            bCenter.Click += delegate { draft.OffsetX = 0; CommitChanges(); };
-            quickCard.Controls.Add(bCenter);
         }
 
         // ====================================================== PAGE 1: APPEARANCE
         private void BuildAppearancePage(FlowLayoutPanel stack)
         {
-            M3Card themeCard = MakeCard(stack, "Цветовая тема Material You", "Динамический акцент Windows + обложки треков или готовый пресет", 184);
-            string[] tNames = { "Dynamic", "OLED", "Glass", "Lavender", "Emerald", "Sunset", "Ocean", "Custom" };
+            M3Card themeCard = MakeCard(stack, "Цветовая тема Material You (12 пресетов)", "Динамический акцент Windows + обложки треков или 12 авторских палитр", 316);
+            string[] tNames = {
+                "Dynamic", "OLED", "Glass", "Lavender",
+                "Emerald", "Sunset", "Ocean", "Custom",
+                "Sakura", "Amber", "Crimson", "Cyberpunk"
+            };
             int colW = (themeCard.Width - 36 - 18) / 4;
             List<M3Button> tBtns = new List<M3Button>();
             for (int i = 0; i < tNames.Length; i++)
@@ -892,7 +951,7 @@ namespace DynamicIsland
                 int col = i % 4;
                 M3Button b = new M3Button(tNames[i], theme, false);
                 b.Active = (int)draft.Theme == idx;
-                b.SetBounds(18 + col * (colW + 6), 60 + row * 44, colW, 36);
+                b.SetBounds(18 + col * (colW + 6), 60 + row * 42, colW, 34);
                 b.Click += delegate
                 {
                     draft.Theme = (ThemePreset)idx;
@@ -904,11 +963,11 @@ namespace DynamicIsland
                 themeCard.Controls.Add(b);
             }
 
-            themeCard.Controls.Add(MakeLabel("Свой цвет акцента (HEX):", 18, 152, true, false));
-            TextBox tbHex = MakeTextBox(draft.CustomAccentHex, 200, 148, 110);
+            themeCard.Controls.Add(MakeLabel("Свой цвет акцента (HEX):", 18, 194, true, false));
+            TextBox tbHex = MakeTextBox(draft.CustomAccentHex, 200, 190, 108);
             themeCard.Controls.Add(tbHex);
             M3Button btnPick = new M3Button("Выбрать...", theme, false);
-            btnPick.SetBounds(320, 144, 110, 30);
+            btnPick.SetBounds(318, 186, 108, 30);
             btnPick.Click += delegate
             {
                 using (ColorDialog cd = new ColorDialog())
@@ -927,7 +986,7 @@ namespace DynamicIsland
             themeCard.Controls.Add(btnPick);
 
             M3Button btnApplyHex = new M3Button("Применить", theme, true);
-            btnApplyHex.SetBounds(438, 144, 110, 30);
+            btnApplyHex.SetBounds(434, 186, 108, 30);
             btnApplyHex.Click += delegate
             {
                 draft.CustomAccentHex = Settings.NormalizeHex(tbHex.Text);
@@ -937,22 +996,91 @@ namespace DynamicIsland
             };
             themeCard.Controls.Add(btnApplyHex);
 
-            M3Card styleCard = MakeCard(stack, "Форма, прозрачность и анимация", "Настройка внешнего вида оболочки и скорости пружины", 232);
-            styleCard.Controls.Add(MakeLabel("Прозрачность острова", 18, 60, true, false));
+            AddSwitchRow(themeCard, "Свой цвет фона оболочки острова", "Переопределяет базовый цвет корпуса острова", draft.UseCustomSurface, 228,
+                delegate(bool v) { draft.UseCustomSurface = v; CommitChanges(); });
+
+            themeCard.Controls.Add(MakeLabel("Фон оболочки (HEX):", 18, 276, true, false));
+            TextBox tbSurf = MakeTextBox(draft.CustomSurfaceHex, 200, 272, 108);
+            themeCard.Controls.Add(tbSurf);
+            M3Button btnPickSurf = new M3Button("Палитра...", theme, false);
+            btnPickSurf.SetBounds(318, 268, 108, 30);
+            btnPickSurf.Click += delegate
+            {
+                using (ColorDialog cd = new ColorDialog())
+                {
+                    cd.Color = draft.GetCustomSurfaceColor();
+                    if (cd.ShowDialog() == DialogResult.OK)
+                    {
+                        draft.CustomSurfaceHex = string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", cd.Color.R, cd.Color.G, cd.Color.B);
+                        draft.UseCustomSurface = true;
+                        tbSurf.Text = draft.CustomSurfaceHex;
+                        CommitChanges();
+                        ShowPage(activePage);
+                    }
+                }
+            };
+            themeCard.Controls.Add(btnPickSurf);
+
+            M3Button btnApplySurf = new M3Button("Применить", theme, false);
+            btnApplySurf.SetBounds(434, 268, 108, 30);
+            btnApplySurf.Click += delegate
+            {
+                draft.CustomSurfaceHex = Settings.NormalizeHex(tbSurf.Text);
+                draft.UseCustomSurface = true;
+                CommitChanges();
+                ShowPage(activePage);
+            };
+            themeCard.Controls.Add(btnApplySurf);
+
+            // Idle Style, Border/Rim & Visualizer Card
+            M3Card decoCard = MakeCard(stack, "Вид в покое, рамка и визуализатор", "Полная кастомизация свернутой капсулы, свечения и аудио-волны", 214);
+            decoCard.Controls.Add(MakeLabel("Вид в покое", 18, 66, true, false));
+            M3Segmented segIdle = new M3Segmented(theme, new string[] { "Точка", "Часы", "Часы+Пог.", "CPU/RAM", "Чистый" }, (int)draft.IdleStyle);
+            segIdle.SetBounds(185, 58, decoCard.Width - 203, 36);
+            segIdle.SelectedChanged += delegate(int i) { draft.IdleStyle = (IdlePillStyle)i; CommitChanges(); };
+            decoCard.Controls.Add(segIdle);
+
+            decoCard.Controls.Add(MakeLabel("Рамка и аура", 18, 114, true, false));
+            M3Segmented segRim = new M3Segmented(theme, new string[] { "Tonal", "Glow (Аура)", "Neon", "Нет" }, (int)draft.Border);
+            segRim.SetBounds(185, 106, decoCard.Width - 203, 36);
+            segRim.SelectedChanged += delegate(int i) { draft.Border = (RimStyle)i; CommitChanges(); };
+            decoCard.Controls.Add(segRim);
+
+            decoCard.Controls.Add(MakeLabel("Визуализатор", 18, 162, true, false));
+            M3Segmented segViz = new M3Segmented(theme, new string[] { "Столбцы", "Волна", "Точки", "Спектр" }, (int)draft.Visualizer);
+            segViz.SetBounds(185, 154, decoCard.Width - 203, 36);
+            segViz.SelectedChanged += delegate(int i) { draft.Visualizer = (VisualizerStyle)i; CommitChanges(); };
+            decoCard.Controls.Add(segViz);
+
+            // Shape, Opacity, Shadow, Font & Spring Card
+            M3Card styleCard = MakeCard(stack, "Форма, тени, шрифт и анимация", "Настройка прозрачности, глубины тени, размера текста и пружины", 316);
+            styleCard.Controls.Add(MakeLabel("Прозрачность острова", 18, 62, true, false));
             M3Slider slOp = new M3Slider(theme, Settings.MinOpacity, Settings.MaxOpacity, draft.Opacity, "%");
-            slOp.SetBounds(210, 52, styleCard.Width - 228, 34);
+            slOp.SetBounds(210, 54, styleCard.Width - 228, 34);
             slOp.ValueChanged += delegate(int v) { draft.Opacity = v; CommitChanges(); };
             styleCard.Controls.Add(slOp);
 
-            styleCard.Controls.Add(MakeLabel("Скругление углов", 18, 108, true, false));
+            styleCard.Controls.Add(MakeLabel("Глубина тени", 18, 106, true, false));
+            M3Slider slSh = new M3Slider(theme, 0, 100, draft.ShadowStrength, "%");
+            slSh.SetBounds(210, 98, styleCard.Width - 228, 34);
+            slSh.ValueChanged += delegate(int v) { draft.ShadowStrength = v; CommitChanges(); };
+            styleCard.Controls.Add(slSh);
+
+            styleCard.Controls.Add(MakeLabel("Масштаб шрифта", 18, 150, true, false));
+            M3Slider slFs = new M3Slider(theme, 85, 120, draft.FontScale, "%");
+            slFs.SetBounds(210, 142, styleCard.Width - 228, 34);
+            slFs.ValueChanged += delegate(int v) { draft.FontScale = v; CommitChanges(); };
+            styleCard.Controls.Add(slFs);
+
+            styleCard.Controls.Add(MakeLabel("Скругление углов", 18, 200, true, false));
             M3Segmented segCorner = new M3Segmented(theme, new string[] { "Pill (28dp)", "Rounded (20dp)", "Compact (14dp)" }, (int)draft.Corners);
-            segCorner.SetBounds(210, 98, styleCard.Width - 228, 36);
+            segCorner.SetBounds(210, 192, styleCard.Width - 228, 36);
             segCorner.SelectedChanged += delegate(int i) { draft.Corners = (CornerStyle)i; CommitChanges(); };
             styleCard.Controls.Add(segCorner);
 
-            styleCard.Controls.Add(MakeLabel("Физика пружины", 18, 160, true, false));
+            styleCard.Controls.Add(MakeLabel("Физика пружины", 18, 250, true, false));
             M3Segmented segSpring = new M3Segmented(theme, new string[] { "Плавная", "Стандарт", "Быстрая" }, (int)draft.Spring);
-            segSpring.SetBounds(210, 150, styleCard.Width - 228, 36);
+            segSpring.SetBounds(210, 242, styleCard.Width - 228, 36);
             segSpring.SelectedChanged += delegate(int i) { draft.Spring = (SpringPreset)i; CommitChanges(); };
             styleCard.Controls.Add(segSpring);
 
@@ -968,30 +1096,84 @@ namespace DynamicIsland
         // ====================================================== PAGE 2: LAYOUT
         private void BuildLayoutPage(FlowLayoutPanel stack)
         {
-            M3Card sizeCard = MakeCard(stack, "Размеры и смещение", "Все изменения сразу применяются к живому острову", 224);
+            M3Card sizeCard = MakeCard(stack, "Положение и размеры капсулы", "Верхний или нижний край экрана, отступ и точные габариты", 374);
 
-            sizeCard.Controls.Add(MakeLabel("Ширина в покое", 18, 64, true, false));
+            sizeCard.Controls.Add(MakeLabel("Край экрана", 18, 64, true, false));
+            M3Segmented segEdge = new M3Segmented(theme, new string[] { "Сверху экрана", "Снизу (Нижний док)" }, (int)draft.Edge);
+            segEdge.SetBounds(210, 56, sizeCard.Width - 228, 36);
+            segEdge.SelectedChanged += delegate(int i) { draft.Edge = (ScreenEdge)i; CommitChanges(); };
+            sizeCard.Controls.Add(segEdge);
+
+            sizeCard.Controls.Add(MakeLabel("Отступ от края (Y)", 18, 110, true, false));
+            M3Slider slMY = new M3Slider(theme, 0, 40, draft.MarginY, " px");
+            slMY.SetBounds(210, 102, sizeCard.Width - 228, 34);
+            slMY.ValueChanged += delegate(int v) { draft.MarginY = v; CommitChanges(); };
+            sizeCard.Controls.Add(slMY);
+
+            sizeCard.Controls.Add(MakeLabel("Ширина в покое", 18, 152, true, false));
             M3Slider slIdle = new M3Slider(theme, Settings.MinIdleWidth, Settings.MaxIdleWidth, draft.IdleWidth, " px");
-            slIdle.SetBounds(200, 56, sizeCard.Width - 218, 34);
+            slIdle.SetBounds(210, 144, sizeCard.Width - 228, 34);
             slIdle.ValueChanged += delegate(int v) { draft.IdleWidth = v; CommitChanges(); };
             sizeCard.Controls.Add(slIdle);
 
-            sizeCard.Controls.Add(MakeLabel("Ширина при раскрытии", 18, 114, true, false));
+            sizeCard.Controls.Add(MakeLabel("Высота в покое", 18, 194, true, false));
+            M3Slider slIdleH = new M3Slider(theme, Settings.MinIdleHeight, Settings.MaxIdleHeight, draft.IdleHeight, " px");
+            slIdleH.SetBounds(210, 186, sizeCard.Width - 228, 34);
+            slIdleH.ValueChanged += delegate(int v) { draft.IdleHeight = v; CommitChanges(); };
+            sizeCard.Controls.Add(slIdleH);
+
+            sizeCard.Controls.Add(MakeLabel("Ширина при раскрытии", 18, 236, true, false));
             M3Slider slOpen = new M3Slider(theme, Settings.MinOpenWidth, 1400, Math.Min(1400, draft.OpenWidth), " px");
-            slOpen.SetBounds(200, 106, sizeCard.Width - 218, 34);
+            slOpen.SetBounds(210, 228, sizeCard.Width - 228, 34);
             slOpen.ValueChanged += delegate(int v) { draft.OpenWidth = v; CommitChanges(); };
             sizeCard.Controls.Add(slOpen);
 
-            sizeCard.Controls.Add(MakeLabel("Смещение по X", 18, 164, true, false));
+            sizeCard.Controls.Add(MakeLabel("Высота при раскрытии", 18, 278, true, false));
+            M3Slider slOpenH = new M3Slider(theme, Settings.MinOpenHeight, Settings.MaxOpenHeight, draft.OpenHeight, " px");
+            slOpenH.SetBounds(210, 270, sizeCard.Width - 228, 34);
+            slOpenH.ValueChanged += delegate(int v) { draft.OpenHeight = v; CommitChanges(); };
+            sizeCard.Controls.Add(slOpenH);
+
+            sizeCard.Controls.Add(MakeLabel("Смещение по X", 18, 322, true, false));
             M3Slider slOff = new M3Slider(theme, -800, 800, Math.Max(-800, Math.Min(800, draft.OffsetX)), " px");
-            slOff.SetBounds(200, 156, sizeCard.Width - 320, 34);
+            slOff.SetBounds(210, 314, sizeCard.Width - 330, 34);
             slOff.ValueChanged += delegate(int v) { draft.OffsetX = v; CommitChanges(); };
             sizeCard.Controls.Add(slOff);
 
             M3Button btnCtr = new M3Button("Центр", theme, false);
-            btnCtr.SetBounds(sizeCard.Width - 108, 156, 90, 32);
+            btnCtr.SetBounds(sizeCard.Width - 108, 314, 90, 32);
             btnCtr.Click += delegate { draft.OffsetX = 0; slOff.Value = 0; CommitChanges(); };
             sizeCard.Controls.Add(btnCtr);
+
+            // Behavior & Triggers Card
+            M3Card behCard = MakeCard(stack, "Поведение и взаимодействие", "Настройте триггер раскрытия, задержки, стартовую вкладку и Quick Dock", 296);
+
+            behCard.Controls.Add(MakeLabel("Способ раскрытия", 18, 64, true, false));
+            M3Segmented segTrig = new M3Segmented(theme, new string[] { "Наведение (Hover)", "По клику (Click)" }, (int)draft.OpenTrigger);
+            segTrig.SetBounds(210, 56, behCard.Width - 228, 36);
+            segTrig.SelectedChanged += delegate(int i) { draft.OpenTrigger = (OpenTriggerMode)i; CommitChanges(); };
+            behCard.Controls.Add(segTrig);
+
+            behCard.Controls.Add(MakeLabel("Задержка открытия", 18, 110, true, false));
+            M3Slider slHD = new M3Slider(theme, 0, 600, draft.HoverDelayMs, " мс");
+            slHD.SetBounds(210, 102, behCard.Width - 228, 34);
+            slHD.ValueChanged += delegate(int v) { draft.HoverDelayMs = v; CommitChanges(); };
+            behCard.Controls.Add(slHD);
+
+            behCard.Controls.Add(MakeLabel("Задержка закрытия", 18, 152, true, false));
+            M3Slider slCD = new M3Slider(theme, 0, 1500, draft.CloseDelayMs, " мс");
+            slCD.SetBounds(210, 144, behCard.Width - 228, 34);
+            slCD.ValueChanged += delegate(int v) { draft.CloseDelayMs = v; CommitChanges(); };
+            behCard.Controls.Add(slCD);
+
+            behCard.Controls.Add(MakeLabel("Стартовая вкладка", 18, 198, true, false));
+            M3Segmented segDefTab = new M3Segmented(theme, new string[] { "Последняя", "Home", "Mon", "Tools", "Shelf", "Notes" }, draft.DefaultTab + 1);
+            segDefTab.SetBounds(210, 190, behCard.Width - 228, 36);
+            segDefTab.SelectedChanged += delegate(int i) { draft.DefaultTab = i - 1; CommitChanges(); };
+            behCard.Controls.Add(segDefTab);
+
+            AddSwitchRow(behCard, "Показывать нижнюю панель (Quick Dock)", "Кнопки DND, Awake, Скриншот, Микрофон, Блокировка и Студия", draft.ShowQuickDock, 240,
+                delegate(bool v) { draft.ShowQuickDock = v; CommitChanges(); });
 
             M3Card screenCard = MakeCard(stack, "Монитор и полноэкранный режим", "Выберите дисплей для острова и реакцию на полноэкранные окна", 174);
             screenCard.Controls.Add(MakeLabel("Монитор", 18, 66, true, false));
@@ -1002,7 +1184,7 @@ namespace DynamicIsland
             for (int i = 0; i < Math.Min(3, screenCount); i++) monOpts.Add("Дисплей " + (i + 1));
             int monSel = draft.MonitorIndex < 0 ? 0 : Math.Min(monOpts.Count - 1, draft.MonitorIndex + 1);
             M3Segmented segMon = new M3Segmented(theme, monOpts.ToArray(), monSel);
-            segMon.SetBounds(200, 58, screenCard.Width - 218, 36);
+            segMon.SetBounds(210, 58, screenCard.Width - 228, 36);
             segMon.SelectedChanged += delegate(int idx)
             {
                 draft.MonitorIndex = idx == 0 ? -1 : (idx - 1);
@@ -1012,7 +1194,7 @@ namespace DynamicIsland
 
             screenCard.Controls.Add(MakeLabel("В полноэкранном режиме", 18, 118, true, false));
             M3Segmented segFs = new M3Segmented(theme, new string[] { "Плоская полоса", "Скрывать", "Не сворачивать" }, (int)draft.FullscreenMode);
-            segFs.SetBounds(200, 110, screenCard.Width - 218, 36);
+            segFs.SetBounds(210, 110, screenCard.Width - 228, 36);
             segFs.SelectedChanged += delegate(int idx) { draft.FullscreenMode = (FullscreenBehavior)idx; CommitChanges(); };
             screenCard.Controls.Add(segFs);
         }
@@ -1041,9 +1223,10 @@ namespace DynamicIsland
             segUnit.SelectedChanged += delegate(int i) { draft.WeatherFahrenheit = (i == 1); CommitChanges(); };
             wxCard.Controls.Add(segUnit);
 
-            M3Card modCard = MakeCard(stack, "Датчики и модули острова", "Отключайте всё лишнее для максимальной минималистичности", 548);
+            M3Card modCard = MakeCard(stack, "Датчики и модули острова", "Отключайте всё лишнее для максимальной минималистичности", 638);
             int y = 58;
             AddSwitchRow(modCard, "Медиа-плеер (SMTC)", "Обложки альбомов, эквалайзер и кнопки переключения", draft.EnableMedia, y, delegate(bool v) { draft.EnableMedia = v; CommitChanges(); }); y += 44;
+            AddSwitchRow(modCard, "Аудио-реактивный визуализатор", "Визуализатор реагирует на живой пик звука Windows (CoreAudio)", draft.EnableAudioReactive, y, delegate(bool v) { draft.EnableAudioReactive = v; CommitChanges(); }); y += 44;
             AddSwitchRow(modCard, "Индикатор микрофона", "Оранжевый чип при активной записи голоса", draft.EnableMic, y, delegate(bool v) { draft.EnableMic = v; CommitChanges(); }); y += 44;
             AddSwitchRow(modCard, "Индикатор зарядки", "Проценты и зелёная молния при подключении питания", draft.EnableCharge, y, delegate(bool v) { draft.EnableCharge = v; CommitChanges(); }); y += 44;
             AddSwitchRow(modCard, "USB / Bluetooth устройства", "Карточка подключённого устройства и заряд батареи", draft.EnableDevices, y, delegate(bool v) { draft.EnableDevices = v; CommitChanges(); }); y += 44;
@@ -1053,7 +1236,8 @@ namespace DynamicIsland
             AddSwitchRow(modCard, "Иконки открытых приложений", "Показ иконки при запуске новой программы", draft.EnableAppLaunch, y, delegate(bool v) { draft.EnableAppLaunch = v; CommitChanges(); }); y += 44;
             AddSwitchRow(modCard, "Системный монитор (CPU / RAM / Сеть)", "Графики нагрузки в реальном времени на вкладке Монитор", draft.EnableSystemMonitor, y, delegate(bool v) { draft.EnableSystemMonitor = v; CommitChanges(); }); y += 44;
             AddSwitchRow(modCard, "Полка файлов (Drag & Drop)", "Перетаскивайте файлы прямо на остров для быстрого доступа", draft.EnableShelf, y, delegate(bool v) { draft.EnableShelf = v; CommitChanges(); }); y += 44;
-            AddSwitchRow(modCard, "История буфера обмена", "Запоминает последние скопированные текстовые фрагменты", draft.EnableClipboard, y, delegate(bool v) { draft.EnableClipboard = v; CommitChanges(); });
+            AddSwitchRow(modCard, "История буфера обмена", "Запоминает последние скопированные текстовые фрагменты", draft.EnableClipboard, y, delegate(bool v) { draft.EnableClipboard = v; CommitChanges(); }); y += 44;
+            AddSwitchRow(modCard, "Заметки и чек-лист (Notes)", "5-я вкладка острова для быстрых задач и стикер-заметки", draft.EnableNotes, y, delegate(bool v) { draft.EnableNotes = v; CommitChanges(); });
         }
 
         // ====================================================== PAGE 4: FOCUS & AUDIO
@@ -1091,6 +1275,20 @@ namespace DynamicIsland
 
             AddSwitchRow(dndCard, "Пропускать будильники и таймеры в DND", "Важные сигналы всё равно появятся", draft.DndAllowAlarms, 192,
                 delegate(bool v) { draft.DndAllowAlarms = v; CommitChanges(); });
+
+            // Caffeine / Keep Awake + Hardware Mic Mute Card
+            M3Card caffCard = MakeCard(stack, "Caffeine (Не усыплять ПК) и микрофон", "Блокирует выключение экрана Windows и позволяет мгновенно заглушить микрофон", 156);
+            swAwakeQuick = new M3Switch(theme, draft.KeepAwakeEnabled);
+            caffCard.Controls.Add(MakeLabel("Не усыплять экран и ПК (Keep Awake)", 18, 60, true, false));
+            caffCard.Controls.Add(MakeLabel("Полезно при презентациях, загрузках и рендеринге (значок кофе в острове)", 18, 79, false, true));
+            swAwakeQuick.Location = new Point(caffCard.Width - 70, 66);
+            swAwakeQuick.Toggled += delegate(bool v) { draft.KeepAwakeEnabled = v; CommitChanges(); };
+            caffCard.Controls.Add(swAwakeQuick);
+
+            M3Button btnMicToggle = new M3Button("Переключить Mute микрофона", theme, false);
+            btnMicToggle.SetBounds(18, 110, 240, 32);
+            btnMicToggle.Click += delegate { if (host != null) host.ToggleMicMute(); };
+            caffCard.Controls.Add(btnMicToggle);
 
             M3Card audioCard = MakeCard(stack, "Звуковые эффекты и Помодоро", "Мягкие синтезированные звуки Material и длительность сессий фокуса", 214);
             AddSwitchRow(audioCard, "Звуковые эффекты острова", "Отклики на переключения, уведомления и окончание таймера", draft.SoundsEnabled, 58,
@@ -1154,6 +1352,62 @@ namespace DynamicIsland
         // ====================================================== PAGE 5: ACTIONS
         private void BuildActionsPage(FlowLayoutPanel stack)
         {
+            M3Card notesCard = MakeCard(stack, "Заметки и чек-лист острова (Notes)", "Добавляйте задачи и редактируйте стикер — они сразу появятся на 5-й вкладке острова", 218);
+            notesCard.Controls.Add(MakeLabel("Новая задача:", 18, 66, true, false));
+            TextBox tbTodo = MakeTextBox("", 125, 62, 260);
+            notesCard.Controls.Add(tbTodo);
+
+            M3Button bAddTodo = new M3Button("Добавить", theme, true);
+            bAddTodo.SetBounds(395, 58, 110, 32);
+            bAddTodo.Click += delegate
+            {
+                string txt = tbTodo.Text.Trim();
+                if (txt.Length > 0 && host != null && host.Notes != null)
+                {
+                    host.Notes.AddTodo(txt);
+                    tbTodo.Text = "";
+                    host.IslandRef.SetPinnedExpanded(true, IslandTab.Notes);
+                }
+            };
+            notesCard.Controls.Add(bAddTodo);
+
+            M3Button bClrTodo = new M3Button("Очистить готовые", theme, false);
+            bClrTodo.SetBounds(512, 58, 142, 32);
+            bClrTodo.Click += delegate
+            {
+                if (host != null && host.Notes != null) host.Notes.ClearDone();
+            };
+            notesCard.Controls.Add(bClrTodo);
+
+            notesCard.Controls.Add(MakeLabel("Быстрый стикер:", 18, 106, true, false));
+            TextBox tbSticky = new TextBox();
+            tbSticky.Multiline = true;
+            tbSticky.ScrollBars = ScrollBars.Vertical;
+            tbSticky.BorderStyle = BorderStyle.FixedSingle;
+            tbSticky.BackColor = theme.Pal.SurfaceHigh;
+            tbSticky.ForeColor = theme.Pal.OnSurface;
+            tbSticky.Font = Fonts.Get("Segoe UI Variable Text", 9.4f, FontStyle.Regular);
+            tbSticky.SetBounds(18, 128, notesCard.Width - 170, 72);
+            tbSticky.Text = (host != null && host.Notes != null) ? host.Notes.StickyNote : "";
+            notesCard.Controls.Add(tbSticky);
+
+            M3Button bSaveSticky = new M3Button("Сохранить стикер", theme, true);
+            bSaveSticky.SetBounds(notesCard.Width - 144, 128, 126, 34);
+            bSaveSticky.Click += delegate
+            {
+                if (host != null && host.Notes != null)
+                {
+                    host.Notes.StickyNote = tbSticky.Text;
+                    host.IslandRef.SetPinnedExpanded(true, IslandTab.Notes);
+                }
+            };
+            notesCard.Controls.Add(bSaveSticky);
+
+            M3Button bOpenNotes = new M3Button("Открыть Notes", theme, false);
+            bOpenNotes.SetBounds(notesCard.Width - 144, 168, 126, 32);
+            bOpenNotes.Click += delegate { if (host != null) host.IslandRef.SetPinnedExpanded(true, IslandTab.Notes); };
+            notesCard.Controls.Add(bOpenNotes);
+
             M3Card timerCard = MakeCard(stack, "Таймер, Помодоро и Секундомер", "Запускайте активности прямо из Студии без командной строки", 168);
             timerCard.Controls.Add(MakeLabel("Длительность:", 18, 66, true, false));
             TextBox tbDur = MakeTextBox("10m", 125, 62, 85);
@@ -1348,7 +1602,7 @@ namespace DynamicIsland
 
         private static void RenderStudioShot(string path, Settings s, int page)
         {
-            const int W = 980, H = 660;
+            const int W = 1000, H = 700;
             StudioTheme t = StudioTheme.Build(s);
             M3Palette p = t.Pal;
 
@@ -1375,7 +1629,7 @@ namespace DynamicIsland
                 Font fNav = Fonts.Get("Segoe UI Variable Text", 10.0f, FontStyle.Bold);
                 Font fHdr = Fonts.Get("Segoe UI Variable Display", 17.5f, FontStyle.Bold);
                 Font fCardT = Fonts.Get("Segoe UI Variable Display", 11.2f, FontStyle.Bold);
-                Font fTxt = Fonts.Get("Segoe UI Variable Text", 9.4f, FontStyle.Bold);
+                Font fTxt = Fonts.Get("Segoe UI Variable Text", 9.0f, FontStyle.Bold);
 
                 using (SolidBrush ink = new SolidBrush(p.OnSurface))
                 using (SolidBrush dim = new SolidBrush(p.OnSurfaceVariant))
@@ -1398,6 +1652,7 @@ namespace DynamicIsland
                         using (SolidBrush fg = new SolidBrush(sel ? p.OnPrimaryContainer : p.OnSurfaceVariant))
                             g.DrawString(NavTitles[i], fNav, fg, new RectangleF(ir.X + 32, ir.Y, ir.Width - 40, ir.Height), sfL);
                     }
+                    g.DrawString("v2.1 · Material 3", fSub, dim, 22, H - 30);
 
                     // Header
                     g.DrawString(NavTitles[page], fHdr, ink, 240, 16);
@@ -1411,14 +1666,14 @@ namespace DynamicIsland
                     if (page == 0)
                     {
                         // Preview Card
-                        RectangleF card1 = new RectangleF(240, 82, W - 264, 412);
+                        RectangleF card1 = new RectangleF(240, 80, W - 264, 376);
                         using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, card1, 20f);
                         using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
                         using (GraphicsPath cp = Island.Round(card1, 20f)) g.DrawPath(cr, cp);
-                        g.DrawString("Живой предпросмотр острова", fCardT, ink, card1.X + 18, card1.Y + 14);
-                        g.DrawString("Переключайте состояния, чтобы увидеть остров с вашими настройками", fSub, dim, card1.X + 18, card1.Y + 35);
+                        g.DrawString("Живой предпросмотр острова", fCardT, ink, card1.X + 18, card1.Y + 12);
+                        g.DrawString("Переключайте состояния, чтобы увидеть остров с вашими настройками", fSub, dim, card1.X + 18, card1.Y + 33);
 
-                        RectangleF prevR = new RectangleF(card1.X + 18, card1.Y + 58, card1.Width - 36, 290);
+                        RectangleF prevR = new RectangleF(card1.X + 18, card1.Y + 56, card1.Width - 36, 260);
                         using (GraphicsPath clip = Island.Round(prevR, 20f))
                         {
                             GraphicsState st = g.Save();
@@ -1432,80 +1687,130 @@ namespace DynamicIsland
                             g.Restore(st);
                         }
 
-                        string[] modes = { "Покой", "Главная", "Монитор", "Инструменты", "Полка", "Уведомление" };
-                        float bw = (card1.Width - 36 - 30) / modes.Length;
+                        string[] modes = { "Покой", "Главная", "Монитор", "Таймер", "Полка", "Заметки", "Карточка" };
+                        float bw = (card1.Width - 36 - (modes.Length - 1) * 5) / modes.Length;
                         for (int i = 0; i < modes.Length; i++)
                         {
-                            RectangleF br = new RectangleF(card1.X + 18 + i * (bw + 6), card1.Y + 362, bw, 34);
+                            RectangleF br = new RectangleF(card1.X + 18 + i * (bw + 5), card1.Y + 328, bw, 34);
                             bool act = i == 1;
                             using (SolidBrush bb = new SolidBrush(act ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 17f);
                             using (SolidBrush bf = new SolidBrush(act ? p.OnPrimary : p.OnSecondaryContainer))
                                 g.DrawString(modes[i], fTxt, bf, br, sfC);
                         }
 
+                        // 1-Click Style Profiles Card
+                        RectangleF cardProf = new RectangleF(240, 468, W - 264, 102);
+                        using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, cardProf, 20f);
+                        using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
+                        using (GraphicsPath cp = Island.Round(cardProf, 20f)) g.DrawPath(cr, cp);
+                        g.DrawString("Готовые стили в 1 клик", fCardT, ink, cardProf.X + 18, cardProf.Y + 12);
+                        g.DrawString("Мгновенно применяют тему, рамку, визуализатор, вид в покое и расположение", fSub, dim, cardProf.X + 18, cardProf.Y + 32);
+
+                        string[] profs = { "Material You", "Stealth OLED", "Cyber Neon", "Pro HUD", "Нижний док" };
+                        float pbw = (cardProf.Width - 36 - (profs.Length - 1) * 6) / profs.Length;
+                        for (int i = 0; i < profs.Length; i++)
+                        {
+                            RectangleF br = new RectangleF(cardProf.X + 18 + i * (pbw + 6), cardProf.Y + 56, pbw, 34);
+                            using (SolidBrush bb = new SolidBrush(i == 0 ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 17f);
+                            using (SolidBrush bf = new SolidBrush(i == 0 ? p.OnPrimary : p.OnSecondaryContainer))
+                                g.DrawString(profs[i], fTxt, bf, br, sfC);
+                        }
+
                         // Quick Controls Card
-                        RectangleF card2 = new RectangleF(240, 508, W - 264, 126);
+                        RectangleF card2 = new RectangleF(240, 582, W - 264, 102);
                         using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, card2, 20f);
                         using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
                         using (GraphicsPath cp = Island.Round(card2, 20f)) g.DrawPath(cr, cp);
-                        g.DrawString("Быстрое управление", fCardT, ink, card2.X + 18, card2.Y + 14);
-                        g.DrawString("Моментальные действия для активного острова", fSub, dim, card2.X + 18, card2.Y + 35);
+                        g.DrawString("Быстрое управление", fCardT, ink, card2.X + 18, card2.Y + 12);
+                        g.DrawString("Моментальные действия для активного острова", fSub, dim, card2.X + 18, card2.Y + 32);
 
-                        string[] acts = { "Раскрыть остров", "DND: Выкл", "Скриншот", "По центру" };
-                        float abw = (card2.Width - 36 - 18) / 4f;
+                        string[] acts = { "Раскрыть", "DND: Выкл", "Awake: Выкл", "Микрофон", "Скриншот" };
+                        float abw = (card2.Width - 36 - (acts.Length - 1) * 6) / acts.Length;
                         for (int i = 0; i < acts.Length; i++)
                         {
-                            RectangleF br = new RectangleF(card2.X + 18 + i * (abw + 6), card2.Y + 68, abw, 38);
-                            using (SolidBrush bb = new SolidBrush(i == 0 ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 19f);
+                            RectangleF br = new RectangleF(card2.X + 18 + i * (abw + 6), card2.Y + 56, abw, 34);
+                            using (SolidBrush bb = new SolidBrush(i == 0 ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 17f);
                             using (SolidBrush bf = new SolidBrush(i == 0 ? p.OnPrimary : p.OnSecondaryContainer))
                                 g.DrawString(acts[i], fTxt, bf, br, sfC);
                         }
                     }
                     else
                     {
-                        // Appearance page preview
-                        RectangleF card1 = new RectangleF(240, 82, W - 264, 192);
+                        // Appearance page preview: 12 Themes
+                        RectangleF card1 = new RectangleF(240, 80, W - 264, 212);
                         using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, card1, 20f);
-                        g.DrawString("Цветовая тема Material You", fCardT, ink, card1.X + 18, card1.Y + 14);
-                        g.DrawString("Динамический акцент Windows + обложки треков или готовый пресет", fSub, dim, card1.X + 18, card1.Y + 35);
+                        using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
+                        using (GraphicsPath cp = Island.Round(card1, 20f)) g.DrawPath(cr, cp);
+                        g.DrawString("Цветовая тема Material You (12 пресетов)", fCardT, ink, card1.X + 18, card1.Y + 12);
+                        g.DrawString("Динамический акцент Windows + обложки треков или 12 авторских палитр", fSub, dim, card1.X + 18, card1.Y + 33);
 
-                        string[] tNames = { "Dynamic", "OLED", "Glass", "Lavender", "Emerald", "Sunset", "Ocean", "Custom" };
+                        string[] tNames = {
+                            "Dynamic", "OLED", "Glass", "Lavender",
+                            "Emerald", "Sunset", "Ocean", "Custom",
+                            "Sakura", "Amber", "Crimson", "Cyberpunk"
+                        };
                         float cw = (card1.Width - 36 - 18) / 4f;
                         for (int i = 0; i < tNames.Length; i++)
                         {
                             int r = i / 4, c = i % 4;
-                            RectangleF br = new RectangleF(card1.X + 18 + c * (cw + 6), card1.Y + 62 + r * 46, cw, 38);
+                            RectangleF br = new RectangleF(card1.X + 18 + c * (cw + 6), card1.Y + 60 + r * 44, cw, 36);
                             bool act = i == (int)s.Theme;
-                            using (SolidBrush bb = new SolidBrush(act ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 19f);
+                            using (SolidBrush bb = new SolidBrush(act ? p.Primary : p.SecondaryContainer)) Island.FillRound(g, bb, br, 18f);
                             using (SolidBrush bf = new SolidBrush(act ? p.OnPrimary : p.OnSecondaryContainer))
                                 g.DrawString(tNames[i], fTxt, bf, br, sfC);
                         }
 
-                        RectangleF card2 = new RectangleF(240, 290, W - 264, 210);
-                        using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, card2, 20f);
-                        g.DrawString("Форма, прозрачность и анимация", fCardT, ink, card2.X + 18, card2.Y + 14);
-                        g.DrawString("Прозрачность острова: " + s.Opacity + "%", fTxt, ink, card2.X + 18, card2.Y + 60);
-                        RectangleF tr = new RectangleF(card2.X + 220, card2.Y + 62, card2.Width - 246, 12);
-                        using (SolidBrush tb = new SolidBrush(p.SurfaceHighest)) Island.FillRound(g, tb, tr, 6f);
-                        using (SolidBrush fb = new SolidBrush(p.Primary)) Island.FillRound(g, fb, new RectangleF(tr.X, tr.Y, tr.Width * 0.92f, 12), 6f);
+                        // Idle Style, Border/Rim & Visualizer Card
+                        RectangleF cardDeco = new RectangleF(240, 306, W - 264, 198);
+                        using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, cardDeco, 20f);
+                        using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
+                        using (GraphicsPath cp = Island.Round(cardDeco, 20f)) g.DrawPath(cr, cp);
+                        g.DrawString("Вид в покое, рамка и визуализатор", fCardT, ink, cardDeco.X + 18, cardDeco.Y + 12);
+                        g.DrawString("Полная кастомизация свернутой капсулы, свечения и аудио-волны", fSub, dim, cardDeco.X + 18, cardDeco.Y + 33);
 
                         using (SolidBrush onPri = new SolidBrush(p.OnPrimaryContainer))
                         {
-                            g.DrawString("Скругление углов", fTxt, ink, card2.X + 18, card2.Y + 108);
-                            RectangleF seg = new RectangleF(card2.X + 220, card2.Y + 100, card2.Width - 246, 36);
-                            using (SolidBrush sb = new SolidBrush(p.SurfaceHigh)) Island.FillRound(g, sb, seg, 18f);
-                            using (SolidBrush sb2 = new SolidBrush(p.PrimaryContainer)) Island.FillRound(g, sb2, new RectangleF(seg.X + 3, seg.Y + 3, seg.Width / 3f, 30), 15f);
-                            g.DrawString("Pill (28dp)", fTxt, onPri, new RectangleF(seg.X + 3, seg.Y + 3, seg.Width / 3f, 30), sfC);
-                            g.DrawString("Rounded", fTxt, dim, new RectangleF(seg.X + seg.Width / 3f, seg.Y + 3, seg.Width / 3f, 30), sfC);
-                            g.DrawString("Compact", fTxt, dim, new RectangleF(seg.X + seg.Width * 2f / 3f, seg.Y + 3, seg.Width / 3f, 30), sfC);
+                            string[][] rows = new string[][] {
+                                new string[] { "Точка", "Часы", "Часы+Пог.", "CPU/RAM", "Чистый" },
+                                new string[] { "Tonal", "Glow (Аура)", "Neon", "Нет" },
+                                new string[] { "Столбцы", "Волна", "Точки", "Спектр" }
+                            };
+                            string[] rLabels = { "Вид в покое", "Рамка и аура", "Визуализатор" };
+                            int[] rSel = { (int)s.IdleStyle, (int)s.Border, (int)s.Visualizer };
+                            for (int ri = 0; ri < 3; ri++)
+                            {
+                                float ry = cardDeco.Y + 60 + ri * 44;
+                                g.DrawString(rLabels[ri], fTxt, ink, cardDeco.X + 18, ry + 8);
+                                RectangleF seg = new RectangleF(cardDeco.X + 190, ry, cardDeco.Width - 208, 34);
+                                using (SolidBrush sb = new SolidBrush(p.SurfaceHigh)) Island.FillRound(g, sb, seg, 17f);
+                                string[] opts = rows[ri];
+                                float sw = (seg.Width - 6f) / opts.Length;
+                                for (int oi = 0; oi < opts.Length; oi++)
+                                {
+                                    RectangleF or = new RectangleF(seg.X + 3 + oi * sw, seg.Y + 3, sw, 28);
+                                    bool sel = oi == rSel[ri];
+                                    if (sel) using (SolidBrush sb2 = new SolidBrush(p.PrimaryContainer)) Island.FillRound(g, sb2, or, 14f);
+                                    g.DrawString(opts[oi], fTxt, sel ? onPri : dim, or, sfC);
+                                }
+                            }
+                        }
 
-                            g.DrawString("Физика пружины", fTxt, ink, card2.X + 18, card2.Y + 158);
-                            RectangleF seg2 = new RectangleF(card2.X + 220, card2.Y + 150, card2.Width - 246, 36);
-                            using (SolidBrush sb = new SolidBrush(p.SurfaceHigh)) Island.FillRound(g, sb, seg2, 18f);
-                            using (SolidBrush sb2 = new SolidBrush(p.PrimaryContainer)) Island.FillRound(g, sb2, new RectangleF(seg2.X + seg2.Width / 3f, seg2.Y + 3, seg2.Width / 3f, 30), 15f);
-                            g.DrawString("Плавная", fTxt, dim, new RectangleF(seg2.X, seg2.Y + 3, seg2.Width / 3f, 30), sfC);
-                            g.DrawString("Стандарт", fTxt, onPri, new RectangleF(seg2.X + seg2.Width / 3f, seg2.Y + 3, seg2.Width / 3f, 30), sfC);
-                            g.DrawString("Быстрая", fTxt, dim, new RectangleF(seg2.X + seg2.Width * 2f / 3f, seg2.Y + 3, seg2.Width / 3f, 30), sfC);
+                        // Sliders Card
+                        RectangleF card2 = new RectangleF(240, 518, W - 264, 166);
+                        using (SolidBrush cb = new SolidBrush(p.SurfaceContainer)) Island.FillRound(g, cb, card2, 20f);
+                        using (Pen cr = new Pen(M3Theme.WithAlpha(p.OutlineVariant, 120), 1f))
+                        using (GraphicsPath cp = Island.Round(card2, 20f)) g.DrawPath(cr, cp);
+                        g.DrawString("Форма, тени и масштаб текста", fCardT, ink, card2.X + 18, card2.Y + 12);
+
+                        string[] sNames = { "Прозрачность: " + s.Opacity + "%", "Глубина тени: " + s.ShadowStrength + "%", "Масштаб шрифта: " + s.FontScale + "%" };
+                        float[] sFrac = { (s.Opacity - 65f) / 35f, s.ShadowStrength / 100f, (s.FontScale - 85f) / 35f };
+                        for (int si = 0; si < 3; si++)
+                        {
+                            float sy = card2.Y + 52 + si * 36;
+                            g.DrawString(sNames[si], fTxt, ink, card2.X + 18, sy);
+                            RectangleF tr = new RectangleF(card2.X + 220, sy + 3, card2.Width - 246, 12);
+                            using (SolidBrush tb = new SolidBrush(p.SurfaceHighest)) Island.FillRound(g, tb, tr, 6f);
+                            using (SolidBrush fb = new SolidBrush(p.Primary)) Island.FillRound(g, fb, new RectangleF(tr.X, tr.Y, Math.Max(12f, tr.Width * sFrac[si]), 12), 6f);
                         }
                     }
                 }

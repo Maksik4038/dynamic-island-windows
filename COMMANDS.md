@@ -13,8 +13,12 @@
 $DI = "$env:LOCALAPPDATA\DynamicIsland\DynamicIsland.exe"   # или путь к exe в проекте
 & $DI --settings           # открыть приложение настроек Dynamic Island Studio
 & $DI dnd toggle           # переключить режим «Не беспокоить» (также: on, off)
+& $DI awake toggle         # режим Caffeine / не усыплять ПК (также: on, off)
+& $DI micmute toggle       # выкл/вкл микрофон Windows (также: on, off)
+& $DI profile cyber        # готовый стиль в 1 клик: classic, stealth, cyber, pro, bottom
+& $DI note add "Купить кофе"   # добавить задачу в чек-лист (также: toggle 0, clear, sticky "текст")
 & $DI pomodoro start       # Помодоро: start, pause, reset, skip
-& $DI tab monitor          # раскрыть нужную вкладку: home, monitor, tools, shelf
+& $DI tab notes            # раскрыть нужную вкладку: home, monitor, tools, shelf, notes
 & $DI screenshot           # сделать скриншот и закрепить его на Полке
 & $DI stopwatch start
 ```

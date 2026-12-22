@@ -1191,4 +1191,243 @@ namespace DynamicIsland
             return vk != 0 && (modifiers & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) != 0;
         }
     }
+
+    // =========================================================================
+    //  7. QUICK NOTES & CHECKLIST (persisted to notes.txt)
+    // =========================================================================
+    internal sealed class NoteTodo
+    {
+        public string Text;
+        public bool Done;
+    }
+
+    internal sealed class NotesManager
+    {
+        private readonly object gate = new object();
+        private readonly List<NoteTodo> todos = new List<NoteTodo>();
+        private string stickyText = "Write quick notes in Studio or via CLI:\nDynamicIsland.exe note add \"Task\"";
+
+        public const int MaxTodos = 12;
+        public event Action Changed;
+
+        private static string StorePath
+        {
+            get
+            {
+                string dir = Path.GetDirectoryName(Application.ExecutablePath);
+                return Path.Combine(dir, "notes.txt");
+            }
+        }
+
+        public NotesManager()
+        {
+            Load();
+        }
+
+        public NoteTodo[] GetTodos()
+        {
+            lock (gate)
+            {
+                NoteTodo[] arr = new NoteTodo[todos.Count];
+                for (int i = 0; i < todos.Count; i++)
+                    arr[i] = new NoteTodo { Text = todos[i].Text, Done = todos[i].Done };
+                return arr;
+            }
+        }
+
+        public string StickyNote
+        {
+            get { lock (gate) { return stickyText; } }
+            set
+            {
+                lock (gate) { stickyText = value ?? ""; }
+                Save();
+                RaiseChanged();
+            }
+        }
+
+        public int Count
+        {
+            get { lock (gate) return todos.Count; }
+        }
+
+        public int PendingCount
+        {
+            get
+            {
+                lock (gate)
+                {
+                    int c = 0;
+                    for (int i = 0; i < todos.Count; i++) if (!todos[i].Done) c++;
+                    return c;
+                }
+            }
+        }
+
+        public void AddTodo(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            string t = text.Trim();
+            if (t.Length == 0) return;
+            lock (gate)
+            {
+                todos.Insert(0, new NoteTodo { Text = t, Done = false });
+                while (todos.Count > MaxTodos) todos.RemoveAt(todos.Count - 1);
+            }
+            Save();
+            RaiseChanged();
+        }
+
+        public void ToggleTodo(int index)
+        {
+            bool changed = false;
+            lock (gate)
+            {
+                if (index >= 0 && index < todos.Count)
+                {
+                    todos[index].Done = !todos[index].Done;
+                    changed = true;
+                }
+            }
+            if (changed) { Save(); RaiseChanged(); }
+        }
+
+        public void RemoveTodo(int index)
+        {
+            bool changed = false;
+            lock (gate)
+            {
+                if (index >= 0 && index < todos.Count)
+                {
+                    todos.RemoveAt(index);
+                    changed = true;
+                }
+            }
+            if (changed) { Save(); RaiseChanged(); }
+        }
+
+        public void ClearDone()
+        {
+            bool changed = false;
+            lock (gate)
+            {
+                for (int i = todos.Count - 1; i >= 0; i--)
+                {
+                    if (todos[i].Done) { todos.RemoveAt(i); changed = true; }
+                }
+            }
+            if (changed) { Save(); RaiseChanged(); }
+        }
+
+        public void SetPreviewData(NoteTodo[] items, string sticky)
+        {
+            lock (gate)
+            {
+                todos.Clear();
+                if (items != null) todos.AddRange(items);
+                stickyText = sticky ?? "";
+            }
+        }
+
+        private void Load()
+        {
+            try
+            {
+                if (!File.Exists(StorePath))
+                {
+                    lock (gate)
+                    {
+                        todos.Add(new NoteTodo { Text = "Try Material You themes in Studio", Done = false });
+                        todos.Add(new NoteTodo { Text = "Drag & drop files onto Shelf", Done = false });
+                        todos.Add(new NoteTodo { Text = "Customize Idle pill style", Done = true });
+                    }
+                    return;
+                }
+                StringBuilder sticky = new StringBuilder();
+                bool inSticky = false;
+                lock (gate)
+                {
+                    todos.Clear();
+                    foreach (string raw in File.ReadAllLines(StorePath))
+                    {
+                        if (raw == "---STICKY---") { inSticky = true; continue; }
+                        if (inSticky)
+                        {
+                            if (sticky.Length > 0) sticky.Append("\n");
+                            sticky.Append(raw);
+                        }
+                        else if (raw.StartsWith("[x] ") || raw.StartsWith("[X] "))
+                        {
+                            todos.Add(new NoteTodo { Done = true, Text = raw.Substring(4) });
+                        }
+                        else if (raw.StartsWith("[ ] "))
+                        {
+                            todos.Add(new NoteTodo { Done = false, Text = raw.Substring(4) });
+                        }
+                    }
+                    stickyText = sticky.ToString();
+                }
+            }
+            catch { }
+        }
+
+        private void Save()
+        {
+            try
+            {
+                NoteTodo[] snap = GetTodos();
+                string st = StickyNote;
+                using (StreamWriter w = new StreamWriter(StorePath, false))
+                {
+                    for (int i = 0; i < snap.Length; i++)
+                        w.WriteLine((snap[i].Done ? "[x] " : "[ ] ") + snap[i].Text);
+                    w.WriteLine("---STICKY---");
+                    w.Write(st);
+                }
+            }
+            catch { }
+        }
+
+        private void RaiseChanged()
+        {
+            Action cb = Changed;
+            if (cb != null) cb();
+        }
+    }
+
+    // =========================================================================
+    //  8. KEEP AWAKE / CAFFEINE SERVICE (Win32 SetThreadExecutionState)
+    // =========================================================================
+    internal sealed class KeepAwakeService : IDisposable
+    {
+        private const uint ES_CONTINUOUS = 0x80000000u;
+        private const uint ES_SYSTEM_REQUIRED = 0x00000001u;
+        private const uint ES_DISPLAY_REQUIRED = 0x00000002u;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint SetThreadExecutionState(uint esFlags);
+
+        private bool active;
+
+        public bool Active { get { return active; } }
+
+        public void SetEnabled(bool enable)
+        {
+            active = enable;
+            try
+            {
+                if (enable)
+                    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+                else
+                    SetThreadExecutionState(ES_CONTINUOUS);
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            if (active) SetEnabled(false);
+        }
+    }
 }
+
