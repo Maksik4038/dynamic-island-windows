@@ -588,11 +588,17 @@ namespace DynamicIsland
             draft = ownerHost != null ? ownerHost.CurrentSettings.Clone() : Settings.Load();
             theme = StudioTheme.Build(draft);
 
-            Text = "Dynamic Island Studio";
+            Text = "D|Island Studio";
             Size = new Size(1000, 720);
             MinimumSize = new Size(880, 620);
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
+            try
+            {
+                Icon appIco = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (appIco != null) Icon = appIco;
+            }
+            catch { }
 
             BuildChrome();
             ApplyThemeToWindow();
@@ -699,7 +705,7 @@ namespace DynamicIsland
             using (SolidBrush ink = new SolidBrush(p.OnSurface))
             using (SolidBrush dim = new SolidBrush(p.OnSurfaceVariant))
             {
-                g.DrawString("Dynamic Island", fBrand, ink, 70, 16);
+                g.DrawString("D|Island", fBrand, ink, 70, 16);
                 g.DrawString("Material You Studio", fSub, dim, 70, 36);
             }
 

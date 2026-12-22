@@ -81,27 +81,32 @@ jobs:
           }
           Write-Host "archive verified: $($shots.Count) screenshots and every script present"
 
+      - name: Build Windows Installer (DIslandSetup.exe)
+        shell: pwsh
+        run: |
+          ./BuildInstaller.ps1
+          $setup = Get-Item release/DIslandSetup.exe
+          $setup | Format-List Name, Length
+          if ($setup.Length -lt 100000) {
+            throw "DIslandSetup.exe is unexpectedly small ($($setup.Length) bytes)"
+          }
+
       - name: Create the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: release/DynamicIsland.zip
+          files: |
+            release/DIslandSetup.exe
+            release/DynamicIsland.zip
           generate_release_notes: true
           body: |
-            ## Ready to run
+            ## D|Island v2.1 — Simple Windows Installer
 
-            Download **DynamicIsland.zip** below, unpack it anywhere and run
-            `DynamicIsland.exe`. No compiler and no Windows SDK needed — the
-            executable is already inside.
+            ### 1-Click Installer (Recommended)
+            Download **[DIslandSetup.exe](https://github.com/Maksik4038/dynamic-island-windows/releases/latest/download/DIslandSetup.exe)** and run it:
+            - Installs **D|Island** cleanly without admin rights (`%LOCALAPPDATA%\DIsland`)
+            - Creates a **Desktop shortcut** (`D│Island`) with the Material You pill icon
+            - Registers **D|Island** in Windows **Control Panel → Programs and Features** & **Settings → Apps** for clean 1-click uninstall
 
-            To have it start with Windows and appear in the Start Menu:
-
-            ```powershell
-            powershell -ExecutionPolicy Bypass -File Install.ps1
-            ```
-
-            If it does not start, run the bundled diagnostic and it will say why:
-
-            ```powershell
-            powershell -ExecutionPolicy Bypass -File Diagnose.ps1
-            ```
+            ### Portable Archive
+            Or download **DynamicIsland.zip**, unpack it anywhere, and run `DynamicIsland.exe` directly. No compiler or Windows SDK needed.

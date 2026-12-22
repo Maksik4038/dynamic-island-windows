@@ -6003,7 +6003,7 @@ namespace DynamicIsland
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            Text = "Dynamic Island";
+            Text = "D|Island";
             island = new Island(this);
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 8;                 // ~120 fps target for smooth morphs
@@ -6299,7 +6299,7 @@ namespace DynamicIsland
                 nid.uFlags = Native.NIF_MESSAGE | Native.NIF_ICON | Native.NIF_TIP;
                 nid.uCallbackMessage = Native.WM_TRAYICON;
                 nid.hIcon = trayIcon;
-                nid.szTip = "Dynamic Island Studio";
+                nid.szTip = "D|Island";
                 if (Native.Shell_NotifyIcon(Native.NIM_ADD, ref nid)) trayAdded = 1;
             }
             catch { }
@@ -6868,8 +6868,9 @@ namespace DynamicIsland
             {
                 if (!created)
                 {
-                    // an instance exists but the pipe did not answer
-                    if (!string.IsNullOrEmpty(command)) ActivityPipe.TrySend(command, 1500);
+                    // If already running and launched with no arguments (e.g. Desktop icon), open Studio
+                    string fwd = !string.IsNullOrEmpty(command) ? command : "studio";
+                    ActivityPipe.TrySend(fwd, 1500);
                     return 0;
                 }
                 Application.EnableVisualStyles();

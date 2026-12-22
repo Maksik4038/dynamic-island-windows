@@ -94,10 +94,15 @@ $refs += "/reference:$wrt"
 
 if (-not $OutputPath) { $OutputPath = Join-Path $root 'DynamicIsland.exe' }
 
+$iconFile = Join-Path $root 'assets\DIsland.ico'
 $cscArgs = @(
     '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/warn:4',
     "/out:$OutputPath"
-) + $refs + $sources
+)
+if (Test-Path -LiteralPath $iconFile) {
+    $cscArgs += "/win32icon:$iconFile"
+}
+$cscArgs += $refs + $sources
 
 Write-Host "building : $OutputPath"
 & $csc @cscArgs

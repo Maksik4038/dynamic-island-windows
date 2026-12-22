@@ -11,11 +11,9 @@ framework, no external packages, one lightweight executable.
 
 ## Get it
 
-**[⬇ Download DynamicIsland.zip](https://github.com/Maksik4038/dynamic-island-windows/releases/latest/download/DynamicIsland.zip)** — ready to run.
+**[⬇ Download DIslandSetup.exe (Installer)](https://github.com/Maksik4038/dynamic-island-windows/releases/latest/download/DIslandSetup.exe)** — simple 1-click installer for **D|Island** (creates Desktop shortcut with the Material You pill icon and registers in Windows Control Panel / Apps & Features for clean uninstall).
 
-Unpack it anywhere and start `DynamicIsland.exe` (or `DynamicIsland.exe --settings` to open
-**Dynamic Island Studio** directly). To install with Start Menu & Desktop shortcuts (for
-both the Island and Studio) and Windows autostart:
+Or grab the portable archive: **[DynamicIsland.zip](https://github.com/Maksik4038/dynamic-island-windows/releases/latest/download/DynamicIsland.zip)** — unpack anywhere and run `DynamicIsland.exe` (or `DynamicIsland.exe --settings` to open **D|Island Studio**). To install the portable build manually:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File Install.ps1
