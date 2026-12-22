@@ -38,12 +38,13 @@ function Stop-Running {
     }
 }
 
-function New-Shortcut([string]$LinkPath, [string]$TargetPath, [string]$WorkingDir) {
+function New-Shortcut([string]$LinkPath, [string]$TargetPath, [string]$WorkingDir, [string]$Arguments = '', [string]$Description = 'Dynamic Island - Material You island for Windows 11') {
     $shell = New-Object -ComObject WScript.Shell
     $sc = $shell.CreateShortcut($LinkPath)
     $sc.TargetPath = $TargetPath
+    if ($Arguments) { $sc.Arguments = $Arguments }
     $sc.WorkingDirectory = $WorkingDir
-    $sc.Description = 'Dynamic Island - iPhone-style pill for Windows 11'
+    $sc.Description = $Description
     $sc.IconLocation = "$TargetPath,0"
     $sc.Save()
 }
@@ -60,7 +61,9 @@ if ($Uninstall) {
 
     $links = @(
         (Join-Path ([Environment]::GetFolderPath('Programs')) "$DisplayName.lnk"),
-        (Join-Path ([Environment]::GetFolderPath('Desktop')) "$DisplayName.lnk")
+        (Join-Path ([Environment]::GetFolderPath('Programs')) "$DisplayName Studio.lnk"),
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) "$DisplayName.lnk"),
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) "$DisplayName Studio.lnk")
     )
     foreach ($l in $links) {
         if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force; Write-Step "removed $l" }
@@ -103,17 +106,19 @@ if (Test-Path -LiteralPath $shotSrc) {
         Copy-Item -Destination $shotDst -Force -ErrorAction SilentlyContinue
 }
 
-# shortcuts: Start Menu always, Desktop too
+# shortcuts: Start Menu & Desktop for both the Island and Dynamic Island Studio
 try {
     $programs = [Environment]::GetFolderPath('Programs')
     New-Shortcut (Join-Path $programs "$DisplayName.lnk") $targetExe $TargetDir
-    Write-Step 'created Start Menu shortcut'
+    New-Shortcut (Join-Path $programs "$DisplayName Studio.lnk") $targetExe $TargetDir '--settings' 'Dynamic Island Studio - settings, themes & live controls'
+    Write-Step 'created Start Menu shortcuts (Island + Studio)'
 } catch { Write-Step "Start Menu shortcut failed: $($_.Exception.Message)" }
 
 try {
     $desktop = [Environment]::GetFolderPath('Desktop')
     New-Shortcut (Join-Path $desktop "$DisplayName.lnk") $targetExe $TargetDir
-    Write-Step 'created Desktop shortcut'
+    New-Shortcut (Join-Path $desktop "$DisplayName Studio.lnk") $targetExe $TargetDir '--settings' 'Dynamic Island Studio - settings, themes & live controls'
+    Write-Step 'created Desktop shortcuts (Island + Studio)'
 } catch { Write-Step "Desktop shortcut failed: $($_.Exception.Message)" }
 
 # autostart via HKCU Run (no elevation needed)
@@ -134,11 +139,10 @@ Start-Process -FilePath $targetExe
 Start-Sleep -Milliseconds 600
 
 Write-Host ""
-Write-Host "Look at the top centre of your screen: a black pill with the time." -ForegroundColor White
+Write-Host "Look at the top centre of your screen: your Material You Dynamic Island." -ForegroundColor White
 Write-Host ""
-Write-Host "  hover it      expand / collapse"       -ForegroundColor Gray
-Write-Host "  drag a bar    set volume or screen brightness" -ForegroundColor Gray
-Write-Host "  click speaker mute / unmute"        -ForegroundColor Gray
-Write-Host "  tray icon     right-click for Center, autostart and Quit" -ForegroundColor Gray
+Write-Host "  hover it      4-tab hub: Home, Monitor, Tools (Pomodoro + Calendar), Shelf" -ForegroundColor Gray
+Write-Host "  drop files    pin files straight to the File Drop Shelf"                    -ForegroundColor Gray
+Write-Host "  Studio        click Studio on the island, left-click tray, or use the Studio shortcut" -ForegroundColor Gray
 Write-Host ""
 Write-Host "To remove it later:  powershell -ExecutionPolicy Bypass -File `"$SourceDir\Install.ps1`" -Uninstall" -ForegroundColor Gray

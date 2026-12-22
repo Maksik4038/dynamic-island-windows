@@ -11,8 +11,20 @@
 
 ```powershell
 $DI = "$env:LOCALAPPDATA\DynamicIsland\DynamicIsland.exe"   # или путь к exe в проекте
+& $DI --settings           # открыть приложение настроек Dynamic Island Studio
+& $DI dnd toggle           # переключить режим «Не беспокоить» (также: on, off)
+& $DI pomodoro start       # Помодоро: start, pause, reset, skip
+& $DI tab monitor          # раскрыть нужную вкладку: home, monitor, tools, shelf
+& $DI screenshot           # сделать скриншот и закрепить его на Полке
 & $DI stopwatch start
 ```
+
+### Глобальные горячие клавиши (настраиваются в Студии)
+
+- `Alt + I` — раскрыть / свернуть остров
+- `Alt + Shift + D` — переключить «Не беспокоить» (DND)
+- `Alt + Shift + P` — старт / пауза Помодоро
+- `Alt + Shift + S` — открыть Dynamic Island Studio
 
 ### Секундомер
 

@@ -1,9 +1,9 @@
-# Dynamic Island for Windows 11
+# Dynamic Island & Studio for Windows 11
 
-An iPhone-style Dynamic Island for the Windows desktop with a **Material You (Material 3)**
-design language: a dynamic tonal pill fused to the top edge of the screen that adapts its
-colour palette to your Windows accent colour and current album artwork, springs open on
-hover, and doubles as a live status surface for whatever is happening on the machine.
+A **Material You (Material 3)** Dynamic Island and companion **Dynamic Island Studio** app
+for the Windows desktop: a dynamic tonal pill fused to the top edge of your screen that
+adapts its palette to your Windows accent colour and album artwork, expands into a 4-tab
+productivity hub, and comes with a full Material 3 desktop settings & control studio.
 
 Built with nothing but the in-box .NET Framework compiler and Win32/GDI+. No installer
 framework, no external packages, one lightweight executable.
@@ -12,9 +12,9 @@ framework, no external packages, one lightweight executable.
 
 **[⬇ Download DynamicIsland.zip](https://github.com/Maksik4038/dynamic-island-windows/releases/latest/download/DynamicIsland.zip)** — ready to run.
 
-Unpack it anywhere and start `DynamicIsland.exe`. The executable is already inside, so no
-compiler and no Windows SDK are needed. To have it start with Windows and appear in the
-Start Menu:
+Unpack it anywhere and start `DynamicIsland.exe` (or `DynamicIsland.exe --settings` to open
+**Dynamic Island Studio** directly). To install with Start Menu & Desktop shortcuts (for
+both the Island and Studio) and Windows autostart:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File Install.ps1
@@ -28,66 +28,54 @@ powershell -ExecutionPolicy Bypass -File Diagnose.ps1
 
 Requirements: Windows 11 and the .NET Framework 4.x, which ships with Windows.
 
-![expanded](shots/expanded.png)
+![Dynamic Island Studio](shots/studio-dashboard.png)
 
-## What it shows
+## 4-Tab Expanded Island Hub
+
+Hover the pill (or press `Alt + I`) to open the Material You multi-tab hub:
+
+- **Home**: display clock (optional seconds & 12h/24h), date, live **Weather** pill (Open-Meteo, no API key), battery chip, animated M3 waveform or **Album-Art Media Player** (Prev / Play-Pause / Next), expressive Volume & Brightness sliders, and a 5-button **Quick Actions Dock** (`DND`, `Shot`, `Mute`, `Lock`, `Studio`).
+- **Monitor**: live **CPU %**, **RAM % (GB)**, and **Network (Down/Up)** cards with smooth gradient sparklines, plus system uptime and status bar.
+- **Tools**: built-in **Pomodoro Focus** timer with circular progress ring (Start/Pause, Reset, Skip), quick timers (`5m`, `15m`, `SW`), and a **Mini Calendar** with today highlighted + weather summary.
+- **Shelf**: real **File Drop Shelf** (drag & drop files onto the island from Explorer to pin them; click to open, `×` to remove) + **Clipboard History** (click any snippet to copy it right back).
+
+<p align="center">
+  <img src="shots/expanded.png" width="420" alt="Home tab">
+  <img src="shots/expanded-media.png" width="420" alt="Dynamic album-art media tab">
+  <img src="shots/expanded-monitor.png" width="420" alt="System Monitor tab">
+  <img src="shots/expanded-tools.png" width="420" alt="Pomodoro and Mini Calendar tab">
+  <img src="shots/expanded-shelf.png" width="420" alt="File Drop Shelf and Clipboard History">
+  <img src="shots/studio-light.png" width="420" alt="Dynamic Island Studio Light Mode">
+</p>
+
+## Dynamic Island Studio (Settings & Control App)
+
+Open Studio from the **`Studio`** button on the island, by left-clicking the tray icon, via
+the **Dynamic Island Studio** shortcut, or with `DynamicIsland.exe --settings`:
+
+- **Обзор (Dashboard)**: live interactive preview of the island in every mode + quick actions.
+- **Внешний вид (Appearance)**: 8 Material You themes (`Dynamic`, `OLED`, `Glass`, `Lavender`, `Emerald`, `Sunset`, `Ocean`, `Custom`), custom accent colour picker, Dark/Light Studio toggle, opacity slider, corner roundness, spring physics presets, seconds & 12h clock toggles.
+- **Экран и размер (Layout & Display)**: target monitor selector, resting width (`16–220 px`), expanded width (up to full screen), horizontal offset, and fullscreen behaviour (`FlatBar` / `Hide` / `Keep`).
+- **Модули (Modules)**: individual toggles for all 12 modules plus Weather city & °C/°F unit.
+- **Фокус и звук (Focus & Audio)**: manual & scheduled **Do Not Disturb**, synthesized Material sound effects with live testers, Pomodoro work/break durations, and configurable **global hotkeys** (`Alt+I`, `Alt+Shift+D`, `Alt+Shift+P`, `Alt+Shift+S`).
+- **Пульт (Live Console)**: launch timers, Pomodoro, stopwatch, alarms, custom notifications, and manage File Shelf & Clipboard History without touching the terminal.
+- **Система (System)**: Windows autostart toggle, export/import/reset `settings.ini`, and live diagnostics.
+
+## What else it shows (Live Activities)
 
 | State | Appearance |
 |---|---|
-| Idle | dark Material You tonal pill with subtle tonal border |
-| Expanded panel | display clock, date, battery chip, animated waveform (or album-art media controls), and expressive M3 volume & brightness sliders |
-| Track playing | rounded album art, track title, animated 3-bar tonal equalizer, draggable seek bar, tap right side to skip |
-| Microphone in use | warm orange tonal chip with microphone glyph |
-| Music **and** microphone | the microphone detaches into its own tonal chip on the left |
-| Charging | green lightning + percentage, or detached tonal chip on the right when combined with another state |
-| Stopwatch / timer running | compact glyph or live counter card |
+| Idle / DND | Material You tonal pill (shows a violet crescent when Do Not Disturb is active, or a mini ring when Pomodoro runs) |
+| Track playing | rounded album art, track title, 3-bar tonal equalizer, draggable seek bar, tap right side to skip |
+| Microphone in use | warm orange tonal chip with microphone glyph (detaches left when combined with another state) |
+| Charging | green lightning + percentage (detaches right when combined with another state) |
 | Timer finished / alarm ringing | tonal card with circular Material 3 action buttons |
 | USB / Bluetooth device connected | card with device icon, transport badge and battery |
 | File downloaded | progress bar, then a green check tile with the downloaded filename |
-| Bluetooth / Wi-Fi switched | tonal icon + label for three seconds |
-| Keyboard layout switched | the code: `rus`, `eng`, `ukr` … |
-| Application opened | its icon, centred, for three seconds |
-| Screen locked | a small padlock beside the island |
+| Bluetooth / Wi-Fi / Layout / App open | compact tonal pills and app icon tiles |
+| Screen locked | small padlock beside the island |
 
-<p align="center">
-  <img src="shots/expanded-media.png" width="420" alt="expanded media controls">
-  <img src="shots/mini-player-art.png" width="420" alt="mini player">
-  <img src="shots/act-charge-device-mic.png" width="420" alt="charging, device, and microphone">
-  <img src="shots/act-timer-done.png" width="420" alt="timer finished">
-</p>
-
-More states are in [`shots/`](shots) — one PNG per state, rendered by the app itself.
-
-## Controls
-
-- **Hover** the pill to expand the full Material You panel (clock, date, battery chip, waveform or media controls, volume and brightness sliders).
-- **Click** Previous / Play-Pause / Next inside the expanded hero card when media is playing.
-- **Drag** the expressive M3 pill sliders to set system volume and screen brightness.
-- **Click** the speaker glyph to mute; **scroll** the mouse wheel over the island to adjust volume.
-- **Right-click the tray icon** for resting width, expanded width, horizontal position, autostart, settings and quit.
-
-Resting width is configurable from a dot (16 px) up to 220 px; below capsule height the
-island becomes a true circle.
-
-Three values live in `settings.ini` next to the exe, and are also reachable from the tray
-menu: **Position** (horizontal offset), **Expanded width** and **Resting width**.
-
-| Key | Meaning | Default |
-|---|---|---|
-| `idlewidth` | collapsed pill width, 16–220 | `62` |
-| `openwidth` | expanded panel width, up to the full screen width (corner to corner) | `371` |
-| `offsetx` | horizontal offset along the top edge: negative = left, positive = right | `0` |
-
-`openwidth` is clamped to the screen width at run time, so `openwidth=5000` simply makes the
-expanded panel span the whole screen. `offsetx` is clamped so the pill always stays on
-screen. The tray menu → *Center island* resets `offsetx` to zero.
-
-Every tray submenu also has a **Custom value...** item, so instead of presets you can type
-any number directly into a small dialog.
-
-`openwidth` controls the **shell** of the island. The content inside it (clock, waveform,
-volume and brightness sliders) keeps its own comfortable width and stays centred, so a
-corner-to-corner panel does not stretch its guts across the screen.
+More states are in [`shots/`](shots) — 50 PNGs rendered by the app itself.
 
 ## Building
 
@@ -110,7 +98,7 @@ csc /target:winexe /out:DynamicIsland.exe `
     /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
     /reference:System.Core.dll /reference:System.Management.dll `
     /reference:$sr /reference:$winmd /reference:$wrt `
-    DynamicIsland.cs Activities.cs ActivityPipe.cs Privacy.cs Media.cs Devices.cs Sensors.cs Settings.cs
+    DynamicIsland.cs Activities.cs ActivityPipe.cs Privacy.cs Media.cs Devices.cs Sensors.cs Settings.cs SystemFeatures.cs StudioForm.cs
 ```
 
 ## Installing

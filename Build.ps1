@@ -61,7 +61,8 @@ function Find-Facade([string]$name) {
 # ---------------------------------------------------------------- sources
 $sources = @(
     'DynamicIsland.cs', 'Activities.cs', 'ActivityPipe.cs', 'Privacy.cs',
-    'Media.cs', 'Devices.cs', 'Sensors.cs', 'Settings.cs'
+    'Media.cs', 'Devices.cs', 'Sensors.cs', 'Settings.cs',
+    'SystemFeatures.cs', 'StudioForm.cs'
 ) | ForEach-Object { Join-Path $root $_ }
 
 foreach ($s in $sources) {
