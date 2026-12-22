@@ -1,11 +1,12 @@
 # Dynamic Island for Windows 11
 
-An iPhone-style Dynamic Island for the Windows desktop: a black pill fused to the top
-edge of the screen that springs open on hover and doubles as a status surface for
-whatever is happening on the machine.
+An iPhone-style Dynamic Island for the Windows desktop with a **Material You (Material 3)**
+design language: a dynamic tonal pill fused to the top edge of the screen that adapts its
+colour palette to your Windows accent colour and current album artwork, springs open on
+hover, and doubles as a live status surface for whatever is happening on the machine.
 
 Built with nothing but the in-box .NET Framework compiler and Win32/GDI+. No installer
-framework, no external packages, one ~130 KB executable.
+framework, no external packages, one lightweight executable.
 
 ## Get it
 
@@ -27,40 +28,43 @@ powershell -ExecutionPolicy Bypass -File Diagnose.ps1
 
 Requirements: Windows 11 and the .NET Framework 4.x, which ships with Windows.
 
-![idle](shots/idle-black.png)
+![expanded](shots/expanded.png)
 
 ## What it shows
 
 | State | Appearance |
 |---|---|
-| Idle | a plain black pill — nothing on it |
-| Track playing | disc + track title, draggable seek bar, tap right side to skip |
-| Microphone in use | orange microphone glyph and orange rim |
-| Music **and** microphone | the microphone detaches into its own small island on the left |
-| Stopwatch / timer running | a single small glyph |
-| Timer finished / alarm ringing | the island unfurls downward into a card with controls |
-| USB / Bluetooth device connected | card with a device icon, transport badge and battery |
-| File downloaded | progress bar, then a green tick in a green circle |
-| Bluetooth / Wi-Fi switched | a mark for three seconds |
+| Idle | dark Material You tonal pill with subtle tonal border |
+| Expanded panel | display clock, date, battery chip, animated waveform (or album-art media controls), and expressive M3 volume & brightness sliders |
+| Track playing | rounded album art, track title, animated 3-bar tonal equalizer, draggable seek bar, tap right side to skip |
+| Microphone in use | warm orange tonal chip with microphone glyph |
+| Music **and** microphone | the microphone detaches into its own tonal chip on the left |
+| Charging | green lightning + percentage, or detached tonal chip on the right when combined with another state |
+| Stopwatch / timer running | compact glyph or live counter card |
+| Timer finished / alarm ringing | tonal card with circular Material 3 action buttons |
+| USB / Bluetooth device connected | card with device icon, transport badge and battery |
+| File downloaded | progress bar, then a green check tile with the downloaded filename |
+| Bluetooth / Wi-Fi switched | tonal icon + label for three seconds |
 | Keyboard layout switched | the code: `rus`, `eng`, `ukr` … |
 | Application opened | its icon, centred, for three seconds |
 | Screen locked | a small padlock beside the island |
 
 <p align="center">
+  <img src="shots/expanded-media.png" width="420" alt="expanded media controls">
   <img src="shots/mini-player-art.png" width="420" alt="mini player">
-  <img src="shots/mic-dot.png" width="420" alt="microphone">
-  <img src="shots/mini-plus-mic.png" width="420" alt="music and microphone">
-  <img src="shots/act-device-gamepad.png" width="420" alt="device connected">
+  <img src="shots/act-charge-device-mic.png" width="420" alt="charging, device, and microphone">
+  <img src="shots/act-timer-done.png" width="420" alt="timer finished">
 </p>
 
 More states are in [`shots/`](shots) — one PNG per state, rendered by the app itself.
 
 ## Controls
 
-- **Hover** the pill to expand the full panel (waveform, date, volume and brightness).
-- **Drag** the two bars to set system volume and screen brightness.
-- **Click** the speaker glyph to mute; **scroll** over the island to change volume.
-- **Right-click the tray icon** for the resting width, autostart, settings and quit.
+- **Hover** the pill to expand the full Material You panel (clock, date, battery chip, waveform or media controls, volume and brightness sliders).
+- **Click** Previous / Play-Pause / Next inside the expanded hero card when media is playing.
+- **Drag** the expressive M3 pill sliders to set system volume and screen brightness.
+- **Click** the speaker glyph to mute; **scroll** the mouse wheel over the island to adjust volume.
+- **Right-click the tray icon** for resting width, expanded width, horizontal position, autostart, settings and quit.
 
 Resting width is configurable from a dot (16 px) up to 220 px; below capsule height the
 island becomes a true circle.
@@ -129,7 +133,7 @@ $DI = "$env:LOCALAPPDATA\DynamicIsland\DynamicIsland.exe"
 
 & $DI stopwatch start          # also: pause, reset, stop
 & $DI timer 10m "Focus"        # also: 90s, 1h30m; pause, reset, +5m, dismiss
-& $DI alarm 07:30              # snooze = +10 min, dismiss
+& $DI alarm 07:30              # schedules for next 07:30 (also: alarm now, snooze, dismiss)
 & $DI notify "Build done" "3 tests failed"
 & $DI lang rus
 & $DI radio bluetooth on

@@ -99,7 +99,8 @@ $shotSrc = Join-Path $SourceDir 'shots'
 if (Test-Path -LiteralPath $shotSrc) {
     $shotDst = Join-Path $TargetDir 'shots'
     if (-not (Test-Path -LiteralPath $shotDst)) { New-Item -ItemType Directory -Path $shotDst -Force | Out-Null }
-    Copy-Item -LiteralPath (Join-Path $shotSrc '*.png') -Destination $shotDst -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $shotSrc -Filter '*.png' -File -ErrorAction SilentlyContinue |
+        Copy-Item -Destination $shotDst -Force -ErrorAction SilentlyContinue
 }
 
 # shortcuts: Start Menu always, Desktop too

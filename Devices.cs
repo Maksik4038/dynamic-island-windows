@@ -32,7 +32,7 @@ namespace DynamicIsland
         private readonly HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, DateTime> reported = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly object gate = new object();
-        private DateTime startedAt = DateTime.Now;
+        private readonly object checkGate = new object();
 
         /// <summary>PnP classes worth announcing. Others are internal churn.</summary>
         private static readonly string[] Interesting = {
@@ -70,84 +70,109 @@ namespace DynamicIsland
 
         private void Snapshot()
         {
-            try
+            lock (checkGate)
             {
-                ManagementObjectSearcher q = new ManagementObjectSearcher(
-                    "SELECT DeviceID FROM Win32_PnPEntity");
-                foreach (ManagementObject o in q.Get())
+                try
                 {
-                    string id = Convert.ToString(o["DeviceID"]);
-                    if (!string.IsNullOrEmpty(id)) seen.Add(id);
+                    using (ManagementObjectSearcher q = new ManagementObjectSearcher(
+                        "SELECT DeviceID FROM Win32_PnPEntity"))
+                    using (ManagementObjectCollection results = q.Get())
+                    {
+                        foreach (ManagementBaseObject item in results)
+                        {
+                            using (item)
+                            {
+                                string id = Convert.ToString(item["DeviceID"]);
+                                if (!string.IsNullOrEmpty(id))
+                                    lock (gate) seen.Add(id);
+                            }
+                        }
+                    }
                 }
+                catch { }
             }
-            catch { }
         }
 
         private void Check(bool removal)
         {
-            try
+            List<DeviceEvent> found = new List<DeviceEvent>();
+            lock (checkGate)
             {
-                ManagementObjectSearcher q = new ManagementObjectSearcher(
-                    "SELECT Name, PNPClass, DeviceID, Manufacturer, Service FROM Win32_PnPEntity");
-                DateTime now = DateTime.Now;
-
-                List<string> current = new List<string>();
-                List<DeviceEvent> found = new List<DeviceEvent>();
-
-                foreach (ManagementObject o in q.Get())
+                try
                 {
-                    string id = Convert.ToString(o["DeviceID"]);
-                    if (string.IsNullOrEmpty(id)) continue;
-                    current.Add(id);
+                    DateTime now = DateTime.Now;
+                    HashSet<string> current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                    bool isNew;
-                    lock (gate) isNew = !seen.Contains(id);
+                    using (ManagementObjectSearcher q = new ManagementObjectSearcher(
+                        "SELECT Name, PNPClass, DeviceID, Manufacturer, Service FROM Win32_PnPEntity"))
+                    using (ManagementObjectCollection results = q.Get())
+                    {
+                        foreach (ManagementBaseObject item in results)
+                        {
+                            using (item)
+                            {
+                                string id = Convert.ToString(item["DeviceID"]);
+                                if (string.IsNullOrEmpty(id)) continue;
+                                current.Add(id);
 
-                    if (!isNew || removal) continue;
+                                bool isNew;
+                                lock (gate) isNew = !seen.Contains(id);
 
-                    string cls = Convert.ToString(o["PNPClass"]);
-                    if (!IsInteresting(cls)) continue;
+                                if (!isNew || removal) continue;
 
-                    // do not announce the same device twice in a burst
+                                string cls = Convert.ToString(item["PNPClass"]);
+                                if (!IsInteresting(cls)) continue;
+
+                                // do not announce the same device twice in a burst
+                                lock (gate)
+                                {
+                                    DateTime last;
+                                    if (reported.TryGetValue(id, out last) && (now - last).TotalSeconds < 20) continue;
+                                    reported[id] = now;
+                                }
+
+                                DeviceEvent d = new DeviceEvent();
+                                d.Name = Convert.ToString(item["Name"]);
+                                if (string.IsNullOrEmpty(d.Name)) d.Name = FriendlyFromId(id);
+                                d.Kind = KindLabel(cls, Convert.ToString(item["Service"]));
+                                d.Detail = Convert.ToString(item["Manufacturer"]);
+                                d.Removed = removal;
+                                ReadBattery(id, d);
+                                found.Add(d);
+                            }
+                        }
+                    }
+
                     lock (gate)
                     {
-                        DateTime last;
-                        if (reported.TryGetValue(id, out last) && (now - last).TotalSeconds < 20) continue;
-                        reported[id] = now;
-                    }
+                        if (removal)
+                        {
+                            // removal: forget ids that vanished
+                            seen.IntersectWith(current);
+                        }
+                        else
+                        {
+                            foreach (string id in current) seen.Add(id);
+                        }
 
-                    DeviceEvent d = new DeviceEvent();
-                    d.Name = Convert.ToString(o["Name"]);
-                    if (string.IsNullOrEmpty(d.Name)) d.Name = FriendlyFromId(id);
-                    d.Kind = KindLabel(cls, Convert.ToString(o["Service"]));
-                    d.Detail = Convert.ToString(o["Manufacturer"]);
-                    d.Removed = removal;
-                    ReadBattery(id, d);
-                    found.Add(d);
-                }
-
-                lock (gate)
-                {
-                    if (removal)
-                    {
-                        // removal: forget ids that vanished
-                        List<string> gone = new List<string>();
-                        foreach (string id in seen) if (!current.Contains(id)) gone.Add(id);
-                        foreach (string id in gone) seen.Remove(id);
-                    }
-                    else
-                    {
-                        foreach (string id in current) seen.Add(id);
+                        // prune old debounce timestamps so the dictionary stays bounded
+                        if (reported.Count > 64)
+                        {
+                            List<string> stale = new List<string>();
+                            foreach (KeyValuePair<string, DateTime> kv in reported)
+                                if ((now - kv.Value).TotalSeconds > 60) stale.Add(kv.Key);
+                            foreach (string k in stale) reported.Remove(k);
+                        }
                     }
                 }
-
-                foreach (DeviceEvent d in found)
-                {
-                    Action<DeviceEvent> h = Arrived;
-                    if (h != null) { try { h(d); } catch { } }
-                }
+                catch { }
             }
-            catch { }
+
+            foreach (DeviceEvent d in found)
+            {
+                Action<DeviceEvent> h = Arrived;
+                if (h != null) { try { h(d); } catch { } }
+            }
         }
 
         private static bool IsInteresting(string cls)
@@ -188,28 +213,33 @@ namespace DynamicIsland
 
         /// <summary>
         /// Best-effort battery read. A device that reports through WMI (Win32_Battery)
-        /// is matched by device id; otherwise the PnP property store is consulted.
+        /// is matched strictly by device id so peripheral names never match the host laptop battery.
         /// </summary>
         private static void ReadBattery(string deviceId, DeviceEvent d)
         {
+            if (string.IsNullOrEmpty(deviceId)) return;
             try
             {
-                ManagementObjectSearcher q = new ManagementObjectSearcher(
-                    "SELECT Name, EstimatedChargeRemaining, BatteryStatus, DeviceID FROM Win32_Battery");
-                foreach (ManagementObject o in q.Get())
+                using (ManagementObjectSearcher q = new ManagementObjectSearcher(
+                    "SELECT EstimatedChargeRemaining, BatteryStatus, DeviceID FROM Win32_Battery"))
+                using (ManagementObjectCollection results = q.Get())
                 {
-                    string bname = Convert.ToString(o["Name"]);
-                    string bid = Convert.ToString(o["DeviceID"]);
-                    // WMI battery ids rarely match the PnP id, so fall back to a name match
-                    bool match = (!string.IsNullOrEmpty(bid) && bid.IndexOf(deviceId, StringComparison.OrdinalIgnoreCase) >= 0)
-                              || (!string.IsNullOrEmpty(bname) && d.Name.Length > 3 &&
-                                  bname.IndexOf(d.Name, StringComparison.OrdinalIgnoreCase) >= 0);
-                    if (!match) continue;
-                    object rem = o["EstimatedChargeRemaining"];
-                    if (rem != null) d.Battery = Convert.ToInt32(rem);
-                    object st = o["BatteryStatus"];
-                    if (st != null) d.Charging = Convert.ToInt32(st) == 2;   // 2 = AC connected
-                    return;
+                    foreach (ManagementBaseObject item in results)
+                    {
+                        using (item)
+                        {
+                            string bid = Convert.ToString(item["DeviceID"]);
+                            if (string.IsNullOrEmpty(bid)) continue;
+                            bool match = string.Equals(bid, deviceId, StringComparison.OrdinalIgnoreCase)
+                                      || bid.IndexOf(deviceId, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!match) continue;
+                            object rem = item["EstimatedChargeRemaining"];
+                            if (rem != null) d.Battery = Convert.ToInt32(rem);
+                            object st = item["BatteryStatus"];
+                            if (st != null) d.Charging = Convert.ToInt32(st) == 2;   // 2 = AC connected
+                            return;
+                        }
+                    }
                 }
             }
             catch { }

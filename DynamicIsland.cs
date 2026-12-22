@@ -79,9 +79,10 @@ namespace DynamicIsland
         public const int ULW_ALPHA = 2, AC_SRC_OVER = 0, AC_SRC_ALPHA = 1;
         public const int DIB_RGB_COLORS = 0, BI_RGB = 0;
 
-        // tray / menu
+        // tray / menu / input
         public const int WM_APP = 0x8000, WM_TRAYICON = WM_APP + 1;
         public const int WM_RBUTTONUP = 0x0205, WM_LBUTTONUP = 0x0202;
+        public const int WM_MOUSEWHEEL = 0x020A;
         public const int WM_NCHITTEST = 0x0084;
         public const int HTTRANSPARENT = -1, HTCLIENT = 1;
         public const int NIM_ADD = 0, NIM_DELETE = 2;
@@ -94,6 +95,7 @@ namespace DynamicIsland
 
         // misc
         public const int MDT_EFFECTIVE_DPI = 0, MONITOR_DEFAULTTONEAREST = 2;
+        public const int MONITORINFOF_PRIMARY = 1;
         public const int QUNS_BUSY = 2, QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_PRESENTATION_MODE = 4;
         public const int MB_ICONINFORMATION = 0x40;
 
@@ -119,11 +121,21 @@ namespace DynamicIsland
         [DllImport("user32.dll")] public static extern IntPtr GetCursor();
         [DllImport("user32.dll")] public static extern IntPtr SetCursor(IntPtr h);
         [DllImport("user32.dll")] public static extern IntPtr LoadCursor(IntPtr h, int name);
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr dstDc, ref POINT dst,
             ref SIZE size, IntPtr srcDc, ref POINT src, int key, ref BLENDFUNCTION blend, int flags);
         [DllImport("user32.dll")] public static extern IntPtr CreatePopupMenu();
         [DllImport("user32.dll")] public static extern bool DestroyMenu(IntPtr m);
-        [DllImport("user32.dll")] public static extern bool AppendMenu(IntPtr m, int flags, int id, string text);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool AppendMenu(IntPtr m, int flags, UIntPtr id, string text);
+        public static bool AppendMenu(IntPtr m, int flags, int id, string text)
+        {
+            return AppendMenu(m, flags, new UIntPtr(unchecked((uint)id)), text);
+        }
+        public static bool AppendSubMenu(IntPtr m, IntPtr subMenu, string text)
+        {
+            return AppendMenu(m, MF_POPUP, new UIntPtr(unchecked((ulong)subMenu.ToInt64())), text);
+        }
         [DllImport("user32.dll")] public static extern int TrackPopupMenu(IntPtr m, int flags, int x, int y, int res, IntPtr h, IntPtr rect);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern int MessageBox(IntPtr h, string text, string caption, int type);
@@ -136,6 +148,7 @@ namespace DynamicIsland
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         public static extern bool Shell_NotifyIcon(int msg, ref NOTIFYICONDATA data);
         [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS s);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetColorizationColor(out uint color, out bool opaqueBlend);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFO bmi, int usage,
             out IntPtr bits, IntPtr section, int offset);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
@@ -210,37 +223,66 @@ namespace DynamicIsland
         /// <summary>CLSCTX_INPROC_SERVER.</summary>
         internal const int InProcServer = 1;
 
+        private static void ReleaseCom(object o)
+        {
+            try { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); } catch { }
+        }
+
+        private static void ResetEndpoint()
+        {
+            IAudioEndpointVolume old = endpoint;
+            endpoint = null;
+            ReleaseCom(old);
+        }
+
         /// <summary>
         /// Opens the default recording device. Used by PrivacyMonitor to enumerate
         /// capture sessions (who is holding the microphone).
         /// </summary>
         internal static object OpenCaptureEndpoint()
         {
-            IMMDeviceEnumerator en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-            IMMDevice dev;
-            if (en.GetDefaultAudioEndpoint(Capture, Multimedia, out dev) != 0 || dev == null) return null;
-            return dev;
+            IMMDeviceEnumerator en = null;
+            try
+            {
+                en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                IMMDevice dev;
+                if (en.GetDefaultAudioEndpoint(Capture, Multimedia, out dev) != 0 || dev == null) return null;
+                return dev;
+            }
+            catch { return null; }
+            finally { ReleaseCom(en); }
         }
 
         /// <summary>Activates a CoreAudio interface on the default recording device.</summary>
         internal static object ActivateCapture(Type iface)
         {
-            IMMDeviceEnumerator en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-            IMMDevice dev;
-            if (en.GetDefaultAudioEndpoint(Capture, Multimedia, out dev) != 0 || dev == null) return null;
-            Guid iid = iface.GUID;
-            object o;
-            if (dev.Activate(ref iid, InProcServer, IntPtr.Zero, out o) != 0) return null;
-            return o;
+            IMMDeviceEnumerator en = null;
+            IMMDevice dev = null;
+            try
+            {
+                en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+                if (en.GetDefaultAudioEndpoint(Capture, Multimedia, out dev) != 0 || dev == null) return null;
+                Guid iid = iface.GUID;
+                object o;
+                if (dev.Activate(ref iid, InProcServer, IntPtr.Zero, out o) != 0) return null;
+                return o;
+            }
+            catch { return null; }
+            finally
+            {
+                ReleaseCom(dev);
+                ReleaseCom(en);
+            }
         }
 
         private static IAudioEndpointVolume Endpoint()
         {
             if (endpoint != null) return endpoint;
+            IMMDeviceEnumerator en = null;
+            IMMDevice dev = null;
             try
             {
-                IMMDeviceEnumerator en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-                IMMDevice dev;
+                en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
                 if (en.GetDefaultAudioEndpoint(0 /*eRender*/, 1 /*eMultimedia*/, out dev) != 0 || dev == null)
                     return null;
                 Guid iid = typeof(IAudioEndpointVolume).GUID;
@@ -249,7 +291,12 @@ namespace DynamicIsland
                     return null;
                 endpoint = (IAudioEndpointVolume)o;
             }
-            catch { endpoint = null; }
+            catch { ResetEndpoint(); }
+            finally
+            {
+                ReleaseCom(dev);
+                ReleaseCom(en);
+            }
             return endpoint;
         }
 
@@ -262,7 +309,7 @@ namespace DynamicIsland
                 float f;
                 if (v.GetMasterVolumeLevelScalar(out f) == 0) return f;
             }
-            catch { endpoint = null; }
+            catch { ResetEndpoint(); }
             return -1f;
         }
 
@@ -275,7 +322,7 @@ namespace DynamicIsland
                 bool m;
                 if (v.GetMute(out m) == 0) return m;
             }
-            catch { endpoint = null; }
+            catch { ResetEndpoint(); }
             return false;
         }
 
@@ -289,7 +336,7 @@ namespace DynamicIsland
                 if (level > 0.001f) { bool m; if (v.GetMute(out m) == 0 && m) v.SetMute(false, ref g); }
                 return v.SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, level)), ref g) == 0;
             }
-            catch { endpoint = null; return false; }
+            catch { ResetEndpoint(); return false; }
         }
 
         public static bool SetMute(bool mute)
@@ -301,7 +348,7 @@ namespace DynamicIsland
                 Guid g = Guid.Empty;
                 return v.SetMute(mute, ref g) == 0;
             }
-            catch { endpoint = null; return false; }
+            catch { ResetEndpoint(); return false; }
         }
     }
 
@@ -326,9 +373,11 @@ namespace DynamicIsland
         [DllImport("dxva2.dll", SetLastError = true)]
         private static extern bool DestroyPhysicalMonitors(uint count, [In] PHYSICAL_MONITOR[] arr);
 
+        private static readonly object gate = new object();
         private static IntPtr handle = IntPtr.Zero;
         private static uint bMin, bMax = 100;
-        private static bool available, probed;
+        private static volatile bool available;
+        private static volatile bool probed;
         private static DateTime lastProbe = DateTime.MinValue;
 
         public static int Min { get { return (int)bMin; } }
@@ -338,48 +387,57 @@ namespace DynamicIsland
         {
             get
             {
-                if (!probed || (DateTime.Now - lastProbe).TotalSeconds > 20) { Probe(); }
+                // Do not re-probe DDC/CI when already working; only retry periodically if unavailable
+                if (!probed || (!available && (DateTime.Now - lastProbe).TotalSeconds > 60)) { Probe(); }
                 return available;
             }
         }
 
         public static void Probe()
         {
-            probed = true;
-            lastProbe = DateTime.Now;
-            Release();
-            available = false;
-            try
+            lock (gate)
             {
-                IntPtr mon = Native.MonitorFromWindow(IntPtr.Zero, Native.MONITOR_DEFAULTTONEAREST);
-                if (mon == IntPtr.Zero) return;
-                uint count;
-                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out count) || count == 0) return;
-                if (count > 16) count = 16;
-                PHYSICAL_MONITOR[] all = new PHYSICAL_MONITOR[count];
-                if (!GetPhysicalMonitorsFromHMONITOR(mon, count, all)) return;
-
-                // keep the first monitor, release the rest immediately
-                for (uint i = 1; i < count; i++)
+                probed = true;
+                lastProbe = DateTime.Now;
+                ReleaseLocked();
+                available = false;
+                try
                 {
-                    PHYSICAL_MONITOR[] one = new PHYSICAL_MONITOR[1];
-                    one[0] = all[i];
-                    DestroyPhysicalMonitors(1, one);
-                }
-                handle = all[0].hPhysicalMonitor;
+                    IntPtr mon = Native.MonitorFromWindow(IntPtr.Zero, Native.MONITOR_DEFAULTTONEAREST);
+                    if (mon == IntPtr.Zero) return;
+                    uint count;
+                    if (!GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out count) || count == 0) return;
+                    if (count > 16) count = 16;
+                    PHYSICAL_MONITOR[] all = new PHYSICAL_MONITOR[count];
+                    if (!GetPhysicalMonitorsFromHMONITOR(mon, count, all)) return;
 
-                uint cur;
-                if (!GetMonitorBrightness(handle, out bMin, out cur, out bMax) || bMax <= bMin)
-                {
-                    Release();
-                    return;
+                    // keep the first monitor, release the rest immediately
+                    for (uint i = 1; i < count; i++)
+                    {
+                        PHYSICAL_MONITOR[] one = new PHYSICAL_MONITOR[1];
+                        one[0] = all[i];
+                        DestroyPhysicalMonitors(1, one);
+                    }
+                    handle = all[0].hPhysicalMonitor;
+
+                    uint cur;
+                    if (!GetMonitorBrightness(handle, out bMin, out cur, out bMax) || bMax <= bMin)
+                    {
+                        ReleaseLocked();
+                        return;
+                    }
+                    available = true;
                 }
-                available = true;
+                catch { available = false; }
             }
-            catch { available = false; }
         }
 
         public static void Release()
+        {
+            lock (gate) ReleaseLocked();
+        }
+
+        private static void ReleaseLocked()
         {
             if (handle != IntPtr.Zero)
             {
@@ -396,27 +454,40 @@ namespace DynamicIsland
 
         public static int Get()
         {
-            if (!available) return -1;
-            try
+            lock (gate)
             {
-                uint min, cur, max;
-                if (GetMonitorBrightness(handle, out min, out cur, out max)) return (int)cur;
+                if (!available || handle == IntPtr.Zero) return -1;
+                try
+                {
+                    uint min, cur, max;
+                    if (GetMonitorBrightness(handle, out min, out cur, out max)) return (int)cur;
+                }
+                catch { available = false; }
+                return -1;
             }
-            catch { available = false; }
-            return -1;
         }
 
         public static bool Set(int value)
         {
-            if (!available) return false;
-            try
+            lock (gate)
             {
-                uint v = (uint)Math.Max((int)bMin, Math.Min((int)bMax, value));
-                if (SetMonitorBrightness(handle, v)) return true;
-                available = false;
-                return false;
+                if (!available || handle == IntPtr.Zero) return false;
+                try
+                {
+                    uint v = (uint)Math.Max((int)bMin, Math.Min((int)bMax, value));
+                    if (SetMonitorBrightness(handle, v)) return true;
+                    available = false;
+                    return false;
+                }
+                catch { available = false; return false; }
             }
-            catch { available = false; return false; }
+        }
+
+        /// <summary>Applies brightness on a worker thread so DDC/CI latency never stalls dragging.</summary>
+        public static void SetAsync(int value)
+        {
+            if (!available) return;
+            ThreadPool.QueueUserWorkItem(delegate { Set(value); });
         }
     }
 
@@ -478,64 +549,336 @@ namespace DynamicIsland
             string use;
             if (!resolved.TryGetValue(family, out use))
             {
-                use = family;
-                try { using (FontFamily probe = new FontFamily(family)) { } }
-                catch { use = "Segoe UI"; }
+                use = ResolveFamily(family);
                 resolved[family] = use;
             }
-            try { f = new Font(use, pixelSize, style, GraphicsUnit.Pixel); }
-            catch { f = new Font("Segoe UI", pixelSize, style, GraphicsUnit.Pixel); }
+            try
+            {
+                if (use.Length > 0) f = new Font(use, pixelSize, style, GraphicsUnit.Pixel);
+                else f = new Font(FontFamily.GenericSansSerif, pixelSize, style, GraphicsUnit.Pixel);
+            }
+            catch
+            {
+                f = new Font(FontFamily.GenericSansSerif, pixelSize, style, GraphicsUnit.Pixel);
+            }
             cache[key] = f;
             return f;
+        }
+
+        private static string ResolveFamily(string family)
+        {
+            string[] candidates = new string[] { family, "Segoe UI Variable Text", "Segoe UI", "DejaVu Sans", "Liberation Sans" };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (string.IsNullOrEmpty(candidates[i])) continue;
+                try { using (FontFamily probe = new FontFamily(candidates[i])) return candidates[i]; }
+                catch { }
+            }
+            return "";
+        }
+    }
+
+    // ==================================================== Material You palette
+    internal struct M3Palette
+    {
+        public Color SurfaceLowest;
+        public Color SurfaceContainer;
+        public Color SurfaceHigh;
+        public Color SurfaceHighest;
+        public Color Primary;
+        public Color OnPrimary;
+        public Color PrimaryContainer;
+        public Color OnPrimaryContainer;
+        public Color SecondaryContainer;
+        public Color OnSecondaryContainer;
+        public Color Tertiary;
+        public Color OnTertiary;
+        public Color OnSurface;
+        public Color OnSurfaceVariant;
+        public Color OutlineVariant;
+    }
+
+    /// <summary>
+    /// Material Design 3 / Material You dark tonal palette generator.
+    /// Derives all surface, container, and accent tokens from a single seed colour
+    /// (Windows system accent or dominant album artwork colour).
+    /// </summary>
+    internal static class M3Theme
+    {
+        public static readonly Color DefaultSeed = Color.FromArgb(255, 118, 148, 255); // Material You Dynamic Periwinkle
+
+        // Semantic M3 dark containers for status indicators
+        public static readonly Color ChargePrimary = Color.FromArgb(255, 124, 234, 160);
+        public static readonly Color ChargeContainer = Color.FromArgb(255, 18, 56, 33);
+        public static readonly Color ChargeOnContainer = Color.FromArgb(255, 198, 250, 214);
+        public static readonly Color ChargeRim = Color.FromArgb(190, 90, 214, 132);
+
+        public static readonly Color MicPrimary = Color.FromArgb(255, 255, 186, 98);
+        public static readonly Color MicContainer = Color.FromArgb(255, 68, 41, 10);
+        public static readonly Color MicOnContainer = Color.FromArgb(255, 255, 224, 184);
+        public static readonly Color MicRim = Color.FromArgb(200, 240, 162, 68);
+
+        public static readonly Color AlarmPrimary = Color.FromArgb(255, 255, 180, 171);
+        public static readonly Color AlarmContainer = Color.FromArgb(255, 92, 26, 22);
+        public static readonly Color AlarmOnContainer = Color.FromArgb(255, 255, 218, 214);
+
+        public static readonly Color TimerPrimary = Color.FromArgb(255, 255, 208, 110);
+        public static readonly Color TimerContainer = Color.FromArgb(255, 68, 48, 12);
+        public static readonly Color TimerOnContainer = Color.FromArgb(255, 255, 236, 188);
+
+        public static readonly Color DownloadPrimary = Color.FromArgb(255, 122, 215, 255);
+        public static readonly Color DownloadContainer = Color.FromArgb(255, 16, 54, 74);
+        public static readonly Color DownloadOnContainer = Color.FromArgb(255, 200, 238, 255);
+
+        public static readonly Color RadioPrimary = Color.FromArgb(255, 168, 199, 250);
+        public static readonly Color RadioContainer = Color.FromArgb(255, 24, 52, 92);
+        public static readonly Color RadioOnContainer = Color.FromArgb(255, 211, 227, 253);
+
+        public static Color ReadSystemAccent()
+        {
+            try
+            {
+                uint argb;
+                bool opaque;
+                if (Native.DwmGetColorizationColor(out argb, out opaque) == 0)
+                {
+                    int r = (int)((argb >> 16) & 0xFF);
+                    int g = (int)((argb >> 8) & 0xFF);
+                    int b = (int)(argb & 0xFF);
+                    Color c = Color.FromArgb(255, r, g, b);
+                    double h, s, l;
+                    RgbToHsl(c, out h, out s, out l);
+                    if (s >= 0.14 && l >= 0.12 && l <= 0.90) return c;
+                }
+            }
+            catch { }
+            return DefaultSeed;
+        }
+
+        /// <summary>Extracts a vibrant Material You seed colour from album artwork.</summary>
+        public static Color ExtractSeed(Bitmap bmp)
+        {
+            if (bmp == null) return DefaultSeed;
+            try
+            {
+                int w = bmp.Width, h = bmp.Height;
+                if (w <= 0 || h <= 0) return DefaultSeed;
+                int stepX = Math.Max(1, w / 20);
+                int stepY = Math.Max(1, h / 20);
+
+                // 12 hue buckets weighted by saturation & mid-lightness vibrancy
+                double[] bucketScore = new double[12];
+                double[] bucketR = new double[12];
+                double[] bucketG = new double[12];
+                double[] bucketB = new double[12];
+
+                for (int y = 0; y < h; y += stepY)
+                {
+                    for (int x = 0; x < w; x += stepX)
+                    {
+                        Color px = bmp.GetPixel(x, y);
+                        if (px.A < 128) continue;
+                        double hue, sat, light;
+                        RgbToHsl(px, out hue, out sat, out light);
+                        if (sat < 0.18 || light < 0.12 || light > 0.88) continue;
+                        double weight = sat * (1.0 - Math.Abs(light - 0.52) * 1.4);
+                        if (weight <= 0.01) continue;
+                        int idx = (int)(hue * 12.0) % 12;
+                        if (idx < 0) idx += 12;
+                        bucketScore[idx] += weight;
+                        bucketR[idx] += px.R * weight;
+                        bucketG[idx] += px.G * weight;
+                        bucketB[idx] += px.B * weight;
+                    }
+                }
+
+                int best = -1;
+                double bestScore = 0;
+                for (int i = 0; i < 12; i++)
+                {
+                    if (bucketScore[i] > bestScore) { bestScore = bucketScore[i]; best = i; }
+                }
+                if (best < 0 || bestScore <= 0.05) return DefaultSeed;
+
+                int rr = ClampByte(bucketR[best] / bestScore);
+                int gg = ClampByte(bucketG[best] / bestScore);
+                int bb = ClampByte(bucketB[best] / bestScore);
+                return Color.FromArgb(255, rr, gg, bb);
+            }
+            catch { return DefaultSeed; }
+        }
+
+        public static M3Palette FromSeed(Color seed)
+        {
+            double h, s, l;
+            RgbToHsl(seed, out h, out s, out l);
+            double chroma = Math.Max(0.28, Math.Min(0.82, s));
+            double hSec = WrapHue(h + 0.07);
+            double hTer = WrapHue(h + 0.16);
+
+            M3Palette p = new M3Palette();
+            p.SurfaceLowest = FromHsl(h, Math.Min(0.16, chroma * 0.24), 0.078);
+            p.SurfaceContainer = FromHsl(h, Math.Min(0.18, chroma * 0.28), 0.122);
+            p.SurfaceHigh = FromHsl(h, Math.Min(0.20, chroma * 0.30), 0.168);
+            p.SurfaceHighest = FromHsl(h, Math.Min(0.18, chroma * 0.28), 0.228);
+
+            p.Primary = FromHsl(h, Math.Max(0.62, chroma), 0.78);
+            p.OnPrimary = FromHsl(h, Math.Max(0.42, chroma * 0.65), 0.16);
+            p.PrimaryContainer = FromHsl(h, Math.Max(0.38, chroma * 0.56), 0.29);
+            p.OnPrimaryContainer = FromHsl(h, Math.Max(0.68, chroma * 0.85), 0.90);
+
+            p.SecondaryContainer = FromHsl(hSec, Math.Min(0.26, chroma * 0.38), 0.24);
+            p.OnSecondaryContainer = FromHsl(hSec, Math.Min(0.36, chroma * 0.48), 0.89);
+
+            p.Tertiary = FromHsl(hTer, Math.Max(0.55, chroma * 0.85), 0.77);
+            p.OnTertiary = FromHsl(hTer, Math.Max(0.40, chroma * 0.62), 0.16);
+
+            p.OnSurface = FromHsl(h, 0.10, 0.92);
+            p.OnSurfaceVariant = FromHsl(h, 0.12, 0.74);
+            p.OutlineVariant = FromHsl(h, 0.18, 0.34);
+            return p;
+        }
+
+        public static M3Palette Lerp(M3Palette a, M3Palette b, double t)
+        {
+            double k = Anim.Clamp01(t);
+            M3Palette r = new M3Palette();
+            r.SurfaceLowest = LerpColor(a.SurfaceLowest, b.SurfaceLowest, k);
+            r.SurfaceContainer = LerpColor(a.SurfaceContainer, b.SurfaceContainer, k);
+            r.SurfaceHigh = LerpColor(a.SurfaceHigh, b.SurfaceHigh, k);
+            r.SurfaceHighest = LerpColor(a.SurfaceHighest, b.SurfaceHighest, k);
+            r.Primary = LerpColor(a.Primary, b.Primary, k);
+            r.OnPrimary = LerpColor(a.OnPrimary, b.OnPrimary, k);
+            r.PrimaryContainer = LerpColor(a.PrimaryContainer, b.PrimaryContainer, k);
+            r.OnPrimaryContainer = LerpColor(a.OnPrimaryContainer, b.OnPrimaryContainer, k);
+            r.SecondaryContainer = LerpColor(a.SecondaryContainer, b.SecondaryContainer, k);
+            r.OnSecondaryContainer = LerpColor(a.OnSecondaryContainer, b.OnSecondaryContainer, k);
+            r.Tertiary = LerpColor(a.Tertiary, b.Tertiary, k);
+            r.OnTertiary = LerpColor(a.OnTertiary, b.OnTertiary, k);
+            r.OnSurface = LerpColor(a.OnSurface, b.OnSurface, k);
+            r.OnSurfaceVariant = LerpColor(a.OnSurfaceVariant, b.OnSurfaceVariant, k);
+            r.OutlineVariant = LerpColor(a.OutlineVariant, b.OutlineVariant, k);
+            return r;
+        }
+
+        public static Color LerpColor(Color a, Color b, double t)
+        {
+            return Color.FromArgb(
+                ClampByte(a.A + (b.A - a.A) * t),
+                ClampByte(a.R + (b.R - a.R) * t),
+                ClampByte(a.G + (b.G - a.G) * t),
+                ClampByte(a.B + (b.B - a.B) * t));
+        }
+
+        public static Color WithAlpha(Color c, int alpha)
+        {
+            return Color.FromArgb(Math.Max(0, Math.Min(255, alpha)), c.R, c.G, c.B);
+        }
+
+        public static bool Close(Color a, Color b)
+        {
+            return Math.Abs(a.R - b.R) <= 1 && Math.Abs(a.G - b.G) <= 1 && Math.Abs(a.B - b.B) <= 1;
+        }
+
+        private static double WrapHue(double h)
+        {
+            h = h % 1.0;
+            return h < 0 ? h + 1.0 : h;
+        }
+
+        private static int ClampByte(double v)
+        {
+            int iv = (int)Math.Round(v);
+            return iv < 0 ? 0 : (iv > 255 ? 255 : iv);
+        }
+
+        public static void RgbToHsl(Color c, out double h, out double s, out double l)
+        {
+            double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+            double max = Math.Max(r, Math.Max(g, b));
+            double min = Math.Min(r, Math.Min(g, b));
+            l = (max + min) / 2.0;
+            double d = max - min;
+            if (d < 0.0001) { h = 0; s = 0; return; }
+            s = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+            if (max == r) h = (g - b) / d + (g < b ? 6.0 : 0.0);
+            else if (max == g) h = (b - r) / d + 2.0;
+            else h = (r - g) / d + 4.0;
+            h /= 6.0;
+        }
+
+        public static Color FromHsl(double h, double sat, double light)
+        {
+            double r, g, b;
+            if (sat <= 0.0001) { r = g = b = light; }
+            else
+            {
+                double q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
+                double p = 2 * light - q;
+                r = HueToRgb(p, q, h + 1.0 / 3.0);
+                g = HueToRgb(p, q, h);
+                b = HueToRgb(p, q, h - 1.0 / 3.0);
+            }
+            return Color.FromArgb(255, ClampByte(r * 255.0), ClampByte(g * 255.0), ClampByte(b * 255.0));
+        }
+
+        private static double HueToRgb(double p, double q, double t)
+        {
+            if (t < 0) t += 1;
+            if (t > 1) t -= 1;
+            if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+            if (t < 1.0 / 2.0) return q;
+            if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+            return p;
         }
     }
 
     // ================================================================== island
-    internal sealed class Island
+    internal sealed class Island : IDisposable
     {
         // ---- geometry in design pixels (96 dpi) ----
         public const int CanvasW = 470, CanvasH = 268;
         public const int TopMarginPx = 7;
-        private const int IdleH = 37;                 // collapsed height; width comes from settings
-        private const int OpenH = 202;                // expanded height
+        private const int IdleH = 38;                 // collapsed pill height
+        private const int OpenH = 224;                // Material You expanded panel height
         /// <summary>
         /// Maximum width of the CONTENT inside the expanded panel. The island shell itself
-        /// can be stretched corner to corner, but the guts (waveform, clock, sliders) stay
-        /// at a comfortable size, centred in the shell.
+        /// can be stretched corner to corner, but the guts stay at a comfortable width, centred.
         /// </summary>
         internal const int PanelMaxW = 520;
-        private const int HudW = 276;                 // compact volume capsule
-        private const int GapW = 7;                   // gap between the little mic island and the pill
-        private const int MediaW = 300;               // mini-player with artwork
-        private const int MicIslandW = 30;            // the little mic island, same height as the pill
-        private const int RunningW = 62;              // capsule showing just a glyph while a timer runs
-        private const int FinishedW = 250;            // "time is up" card
-        private const int CardBigH = 104;             // height of the unfurled card
-        private const int NotifyW = 250;              // device / notification card width
-        private const int CardSmallH = 92;            // its height
-        private const int DownloadW = 230;            // download bar with the file name
-        private const int AppLaunchW = 120;           // app launch: just a big icon
+        private const int HudW = 286;                 // Material You volume HUD capsule
+        private const int GapW = 8;                   // gap between detached tonal chips and the pill
+        private const int MediaW = 310;               // mini-player with artwork & equalizer
+        private const int MicIslandW = 32;            // detached microphone tonal chip
+        private const int RunningW = 64;              // compact capsule while stopwatch/timer runs
+        private const int FinishedW = 264;            // M3 "time is up" / alarm / download-done card
+        private const int CardBigH = 116;             // height of M3 unfurled card with tonal buttons
+        private const int NotifyW = 264;              // device / notification card width
+        private const int CardSmallH = 100;           // notice card height
+        private const int DownloadW = 244;            // download bar with file name & progress
+        private const int AppLaunchW = 120;           // app launch: big icon in tonal frame
         private const int CardAppH = 120;
-        private const int ChargePillW = 92;           // bolt + percentage
-        private const int ChargeBadgeW = 30;          // the detached badge
+        private const int ChargePillW = 98;           // bolt + percentage pill
+        private const int ChargeBadgeW = 32;          // detached charging tonal chip
         private const int FlatH = 15;                 // flat capsule while an app is fullscreen
         private const int BandH = 4;                  // coloured strip along the top edge
 
-        // ---- status colours: the island tints itself instead of drawing an icon ----
-        private static readonly Color BandCharge = Color.FromArgb(255, 48, 209, 88);    // green
-        private static readonly Color BandMic = Color.FromArgb(255, 255, 159, 10);      // orange
-        private static readonly Color BandMusic = Color.FromArgb(255, 10, 132, 255);    // blue
-        private static readonly Color BandLanguage = Color.FromArgb(255, 245, 245, 247); // white
-        private static readonly Color BandRadio = Color.FromArgb(255, 255, 69, 58);     // red
-        private static readonly Color BandDownload = Color.FromArgb(255, 90, 200, 250); // cyan
-        private static readonly Color BandEvent = Color.FromArgb(255, 191, 90, 242);    // purple
+        // ---- fullscreen band colours (Material You tonal accents) ----
+        private static readonly Color BandCharge = M3Theme.ChargePrimary;
+        private static readonly Color BandMic = M3Theme.MicPrimary;
+        private static readonly Color BandLanguage = Color.FromArgb(255, 240, 238, 246);
+        private static readonly Color BandRadio = M3Theme.AlarmPrimary;
+        private static readonly Color BandDownload = M3Theme.DownloadPrimary;
+        private static readonly Color BandEvent = Color.FromArgb(255, 214, 184, 255);
 
-        // ---- the microphone accent, matching the reference look ----
-        private static readonly Color MicInk = Color.FromArgb(255, 242, 158, 24);       // icon glyph
-        private static readonly Color MicRim = Color.FromArgb(190, 150, 78, 10);       // border
-        private static readonly Color MicBody = Color.FromArgb(255, 8, 6, 4);          // fill
+        private const double HudDuration = 0.45;      // seconds for the HUD capsule pop
 
-        private const double HudDuration = 0.52;      // seconds for the capsule pop
+        // ---- Material You dynamic palette ----
+        private Color systemSeed = M3Theme.DefaultSeed;
+        private Color? artworkSeed;
+        private M3Palette pal;
+        private M3Palette targetPal;
+        private DateTime lastAccentPoll = DateTime.MinValue;
 
         // ---- animated state ----
         private double animW = 62, velW;
@@ -551,9 +894,10 @@ namespace DynamicIsland
         private bool muted;
         private int brightness = -1;
         private int battery = -1;
-        private bool charging;
-        private string chargeText = "";      // "85%" while charging, empty when unknown
-        private double chgX, chgW;           // detached charging badge, on the right
+        private bool acPower;                      // AC power status for expanded panel battery chip
+        private bool charging;                     // controlled strictly by ChargeWatcher / PoseChargeOnly
+        private string chargeText = "";            // "85%" while charging, empty when unknown
+        private double chgX, chgW;                 // detached charging badge, on the right
         private string dateText = "";
         private DateTime lastSlowPoll = DateTime.MinValue;
         private DateTime lastVolumePush = DateTime.MinValue;
@@ -562,16 +906,23 @@ namespace DynamicIsland
         private readonly object privacyLock = new object();
         private PrivacyState privacyPending;
         private bool privacyDirty;
+        private volatile bool mediaPolling;
+        private readonly object mediaLock = new object();
+        private MediaState mediaPending;
+        private bool mediaDirty;
+        private volatile bool brightnessPolling;
+        private readonly object brightnessLock = new object();
+        private int brightnessPending = -1;
+        private bool brightnessDirty;
         private DateTime lastMediaPoll = DateTime.MinValue;
         private double pulseT;
-        private Settings settings = new Settings();
         private int idleW = 62;                       // collapsed width, from settings
         private int openW = 371;                      // expanded width, from settings (up to full screen)
         private int offsetX;                          // horizontal offset along the top edge, dp
         /// <summary>Logical surface width in dp the pill is placed within. The host sets this
         /// to the screen width so the panel can span corner to corner; the snapshot keeps 470.</summary>
         public double ViewW = CanvasW;
-        private double dotX, dotW;                    // detached microphone dot geometry
+        private double dotX, dotW;                    // detached microphone chip geometry
         private bool dotShown;
         private long seekPreviewMs = -1;              // while dragging the progress bar
         private DateTime lastSeekPush = DateTime.MinValue;
@@ -580,34 +931,40 @@ namespace DynamicIsland
         // ---- live activities (stopwatch / timer / alarm / notices) ----
         private ActivityManager activities;
         private Activity shown;                       // what Current() returned last tick
-        private double digitsT;                       // drives the ringing blink
+        private double digitsT;                       // drives ringing blink & wave/equalizer
         private bool locked;                          // workstation locked
         private DateTime lastLockPoll = DateTime.MinValue;
-        private bool fullscreen;                       // an app covers the whole screen
+        private bool fullscreen;                      // an app covers the whole screen
         private DateTime lastFullscreenPoll = DateTime.MinValue;
 
-        // ---- new: privacy + media ----
+        // ---- privacy + media ----
         private PrivacyState privacy = new PrivacyState();
         private MediaState media = new MediaState();
         private MediaMonitor monitor;
-        private Bitmap artwork;                       // null unless SMTC supplied one
+        private Bitmap artwork;                       // owned solely by Island
+        private string artworkKey = "";
         private long lastPrivacyStart;                // keeps the notification up briefly
         private DateTime privacySeenAt = DateTime.MinValue;
-        private DateTime mediaSeenAt = DateTime.MinValue;
-        private int pulse;                            // 0..1 breathing indicator
+        private int pulse;                            // 0..255 breathing indicator
 
         // ---- interaction ----
         private readonly IslandWindow host;
         private readonly Stopwatch since = Stopwatch.StartNew();
-        private IntPtr curArrow, curSizeWe;
+        private IntPtr curArrow;
 
         public Island(IslandWindow window)
         {
             host = window;
-            curArrow = Native.LoadCursor(IntPtr.Zero, Native.IDC_ARROW);
-            curSizeWe = Native.LoadCursor(IntPtr.Zero, Native.IDC_SIZEWE);
-            PollSlow();
-            PollVolume(true);
+            try { curArrow = Native.LoadCursor(IntPtr.Zero, Native.IDC_ARROW); }
+            catch { }
+            systemSeed = M3Theme.ReadSystemAccent();
+            pal = targetPal = M3Theme.FromSeed(systemSeed);
+            dateText = DateTime.Now.ToString("ddd, d MMM");
+            if (window != null)
+            {
+                PollSlow();
+                PollVolume(true);
+            }
         }
 
         public bool Expanded { get { return expanded; } }
@@ -615,16 +972,48 @@ namespace DynamicIsland
         public double Width { get { return animW; } }
         public double Height { get { return animH; } }
 
+        /// <summary>True when active animations (equalizer, blink, palette morph, indeterminate bar) need smooth repaints.</summary>
+        public bool NeedsContinuousRepaint
+        {
+            get
+            {
+                if (hud > 0.01 && hud < 0.99) return true;
+                if (open > 0.01 && open < 0.99) return true;
+                if (!M3Theme.Close(pal.Primary, targetPal.Primary)) return true;
+                if (media.HasTrack && !fullscreen) return true;
+                if (dotShown && !fullscreen) return true;
+                if (shown != null && !fullscreen)
+                {
+                    if (shown.Finished) return true;
+                    if (shown.Kind == ActivityKind.Download && shown.Progress01 < 0) return true;
+                    if (shown.Running && (shown.Kind == ActivityKind.Stopwatch || shown.Kind == ActivityKind.Timer)) return true;
+                }
+                return false;
+            }
+        }
+
+        public void Dispose()
+        {
+            AttachArtwork(null);
+        }
+
+        private void RefreshTargetPalette(bool immediate)
+        {
+            Color seed = artworkSeed.HasValue ? artworkSeed.Value : systemSeed;
+            targetPal = M3Theme.FromSeed(seed);
+            if (immediate) pal = targetPal;
+        }
+
         /// <summary>Used by the snapshot renderer to pose the island for an image.</summary>
         public void Pose(bool open2, bool hud2, double seconds)
-        {            expanded = open2;
+        {
+            expanded = open2;
             hudMode = hud2;
             if (hud2) hudShownAt = DateTime.Now.AddSeconds(-(seconds > 0 ? seconds : 1));
             if (open2 && !hud2) { animW = openW; animH = OpenH; }
             else if (hud2) { animW = HudW; animH = IdleH; }
             else if (fullscreen) { animW = idleW; animH = FlatH; }
             else { animW = idleW; animH = IdleH; }
-            // a posed island must not be re-animated by the first Tick it receives
             velW = velH = velOpen = velHud = 0;
             open = (open2 && !hud2) ? 1 : 0;
             hud = hud2 ? 1 : 0;
@@ -634,8 +1023,8 @@ namespace DynamicIsland
         public void SetSystemState(float vol, bool isMuted, int bright, int battPct, bool isCharging)
         {
             volume = vol; muted = isMuted; brightness = bright;
-            battery = battPct; charging = isCharging;
-            dateText = DateTime.Now.ToString("dddd d MMMM");
+            battery = battPct; acPower = isCharging; charging = isCharging;
+            dateText = DateTime.Now.ToString("ddd, d MMM");
         }
 
         /// <summary>Snapshot helper: stage a camera/microphone notification.</summary>
@@ -655,7 +1044,7 @@ namespace DynamicIsland
                 privacy.Mic.Add(u);
             }
             pulse = 205;
-            dotShown = privacy.Any;      // Tick normally sets this; a posed island has no Tick
+            dotShown = privacy.Any;
         }
 
         /// <summary>Snapshot helper: stage a now-playing track, optionally with artwork.</summary>
@@ -664,11 +1053,6 @@ namespace DynamicIsland
             PoseMedia(title, artist, null);
         }
 
-        /// <summary>
-        /// Snapshot helper. artworkPath, when given, is decoded exactly the way the
-        /// real thumbnail bytes are (bytes -> MemoryStream -> Bitmap), so the
-        /// rendering path under test matches production.
-        /// </summary>
         public void PoseMedia(string title, string artist, string artworkPath)
         {
             media = new MediaState();
@@ -678,6 +1062,9 @@ namespace DynamicIsland
             media.Artist = artist;
             media.App = "Spotify";
             media.Source = "smtc";
+            media.DurationMs = 243000;
+            media.PositionMs = 102000;
+            media.ArtworkKey = title + "\u0001" + artist;
             if (artworkPath != null)
             {
                 try
@@ -686,6 +1073,7 @@ namespace DynamicIsland
                     using (System.IO.MemoryStream ms = new System.IO.MemoryStream(bytes))
                     using (Bitmap decoded = new Bitmap(ms))
                         AttachArtwork(new Bitmap(decoded));
+                    RefreshTargetPalette(true);
                 }
                 catch { }
             }
@@ -708,7 +1096,13 @@ namespace DynamicIsland
         public void PoseChargeOnly(bool on, string text)
         {
             charging = on;
+            acPower = on;
             chargeText = text;
+            if (on && shown == null && !media.HasTrack && !expanded && !fullscreen)
+            {
+                animW = Math.Max(idleW, ChargePillW);
+                animH = IdleH;
+            }
         }
 
         /// <summary>Snapshot helper: pretend the workstation is locked.</summary>
@@ -718,7 +1112,7 @@ namespace DynamicIsland
         public void PoseFlat()
         {
             fullscreen = true;
-            animW = idleW;          // same length as always, only flatter
+            animW = idleW;
             animH = FlatH;
             velW = velH = 0;
             expanded = false; open = 0; hud = 0; hudMode = false;
@@ -727,8 +1121,6 @@ namespace DynamicIsland
         public void PoseGeometry(double width, double height)
         {
             animW = width;
-            // microphone-only keeps the normal height, so a chosen narrow width still
-            // becomes a round island; otherwise shrink to a circle for tiny widths
             if (privacy.Any && !media.HasTrack) animH = IdleH;
             else animH = width < IdleH ? Math.Max(10.0, width) : height;
             velW = velH = 0;
@@ -744,7 +1136,6 @@ namespace DynamicIsland
             if (force) { volume = v; muted = m; return; }
             if (drag == 0 && (Math.Abs(v - volume) > 0.005f || m != muted))
             {
-                // the keyboard or another app changed it: mirror silently
                 volume = v;
                 muted = m;
                 if (host != null) host.NeedFrame();
@@ -759,18 +1150,41 @@ namespace DynamicIsland
                 if (Native.GetSystemPowerStatus(out ps))
                 {
                     battery = (ps.BatteryLifePercent >= 0 && ps.BatteryLifePercent <= 100) ? ps.BatteryLifePercent : -1;
-                    charging = ps.ACLineStatus == 1;
+                    acPower = ps.ACLineStatus == 1;
                 }
             }
             catch { }
-            brightness = Brightness.Available ? Brightness.Get() : -1;
-            dateText = DateTime.Now.ToString("dddd d MMMM");
+            dateText = DateTime.Now.ToString("ddd, d MMM");
+
+            // DDC/CI monitor brightness queries can block for 50-300ms; poll on a worker thread
+            if (!brightnessPolling)
+            {
+                brightnessPolling = true;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        int b = Brightness.Available ? Brightness.Get() : -1;
+                        lock (brightnessLock) { brightnessPending = b; brightnessDirty = true; }
+                    }
+                    catch { }
+                    finally { brightnessPolling = false; }
+                });
+            }
+
+            // Periodically pick up Windows accent colour changes for Material You theming
+            if ((DateTime.Now - lastAccentPoll).TotalSeconds > 15)
+            {
+                lastAccentPoll = DateTime.Now;
+                Color sys = M3Theme.ReadSystemAccent();
+                if (!M3Theme.Close(sys, systemSeed))
+                {
+                    systemSeed = sys;
+                    RefreshTargetPalette(false);
+                }
+            }
         }
 
-        /// <summary>
-        /// Applies a freshly read privacy state. Runs on the UI thread; the read
-        /// itself happens on a pool thread (see Tick).
-        /// </summary>
         private void ApplyPrivacy(PrivacyState next)
         {
             try
@@ -778,7 +1192,6 @@ namespace DynamicIsland
                 if (next == null) return;
                 if (next.Any)
                 {
-                    // remember the newest start so the pill can linger a moment
                     CaptureUser p = next.Primary;
                     if (p != null && p.StartedAt > lastPrivacyStart) lastPrivacyStart = p.StartedAt;
                     privacySeenAt = DateTime.Now;
@@ -786,8 +1199,6 @@ namespace DynamicIsland
                 }
                 else if (privacy.Any)
                 {
-                    // a released capture session can linger in CoreAudio's list, so give
-                    // it a moment before clearing the notice
                     if (privacySeenAt != DateTime.MinValue &&
                         (DateTime.Now - privacySeenAt).TotalSeconds > 6)
                         privacy = next;
@@ -797,36 +1208,75 @@ namespace DynamicIsland
             catch { }
         }
 
-        /// <summary>Now-playing state, only meaningful while a track is actually playing.</summary>
-        public void PollMedia()
+        /// <summary>Starts a non-blocking SMTC poll on a worker thread.</summary>
+        public void PollMediaAsync()
         {
-            if (monitor == null) return;
-            try
+            if (monitor == null || mediaPolling) return;
+            mediaPolling = true;
+            MediaMonitor m = monitor;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                monitor.Poll();
-                media = monitor.State;
-                if (media.HasTrack) mediaSeenAt = DateTime.Now;
+                try
+                {
+                    m.Poll();
+                    MediaState next = m.State;
+                    lock (mediaLock) { mediaPending = next; mediaDirty = true; }
+                }
+                catch { }
+                finally { mediaPolling = false; }
+            });
+        }
 
-                // hand artwork to the renderer; it owns disposal from here
-                if (media.Artwork != null && !ReferenceEquals(media.Artwork, artwork))
-                    AttachArtwork(media.Artwork);
-                else if (media.Artwork == null && !media.HasTrack && artwork != null)
+        /// <summary>Applies polled MediaState on the UI thread with strict single-owner Bitmap decoding.</summary>
+        private void ApplyMedia(MediaState next)
+        {
+            if (next == null) return;
+            media = next;
+
+            if (!media.HasTrack)
+            {
+                if (artwork != null || artworkKey.Length > 0)
+                {
+                    artworkKey = "";
                     AttachArtwork(null);
+                    RefreshTargetPalette(false);
+                }
+                return;
             }
-            catch { }
+
+            string key = media.ArtworkKey ?? "";
+            if (key != artworkKey)
+            {
+                artworkKey = key;
+                Bitmap decoded = null;
+                if (media.ArtworkBytes != null && media.ArtworkBytes.Length > 0)
+                {
+                    try
+                    {
+                        using (System.IO.MemoryStream ms = new System.IO.MemoryStream(media.ArtworkBytes))
+                        using (Bitmap tmp = new Bitmap(ms))
+                            decoded = new Bitmap(tmp);
+                    }
+                    catch { decoded = null; }
+                }
+                else if (media.Artwork != null)
+                {
+                    try { decoded = new Bitmap(media.Artwork); } catch { decoded = null; }
+                }
+                AttachArtwork(decoded);
+                RefreshTargetPalette(false);
+            }
         }
 
         public void AttachMedia(MediaMonitor m) { monitor = m; }
 
         public void ApplySettings(Settings s)
         {
-            settings = s;
             idleW = Settings.Clamp(s.IdleWidth);
             openW = ClampOpen(s.OpenWidth);
             offsetX = ClampOffset(s.OffsetX);
         }
 
-        /// <summary>Expanded width clamped against the surface the pill can occupy.</summary>
         private int ClampOpen(int w)
         {
             int max = (int)ViewW;
@@ -836,7 +1286,6 @@ namespace DynamicIsland
             return w;
         }
 
-        /// <summary>Offset clamped so the pill can never move further than one screen.</summary>
         private int ClampOffset(int w)
         {
             int max = (int)(ViewW / 2.0);
@@ -846,39 +1295,24 @@ namespace DynamicIsland
         }
 
         public int IdleWidth { get { return idleW; } }
-
         public int OpenWidth { get { return openW; } }
-
         public int OffsetX { get { return offsetX; } }
 
         public void AttachActivities(ActivityManager m) { activities = m; }
 
-        /// <summary>Width a live activity needs, growing with the number of digits.</summary>
-        private static int ActivityWidth(Activity a)
-        {
-            if (a == null) return 190;
-            switch (a.Kind)
-            {
-                case ActivityKind.Stopwatch: return 196;   // 0:00:00 + two buttons
-                case ActivityKind.Timer: return 208;       // 0:00:00 + label + two buttons
-                case ActivityKind.Alarm: return 232;       // bell + time + snooze/dismiss
-                case ActivityKind.Device: return 250;      // icon + name + battery
-                default: return 250;                       // notification: icon + title/body
-            }
-        }
-
-        /// <summary>
-        /// Collapsed height for a given width. Narrow settings shrink the height too,
-        /// so the smallest size is a real circle rather than a thin oval.
-        /// </summary>
         private static double IdleHeightFor(double width)
         {
             return width < IdleH ? Math.Max(10.0, width) : IdleH;
         }
+
         public void AttachArtwork(Bitmap b)
         {
-            if (artwork != null && !ReferenceEquals(artwork, b)) { try { artwork.Dispose(); } catch { } }
+            if (artwork != null && !ReferenceEquals(artwork, b))
+            {
+                try { artwork.Dispose(); } catch { }
+            }
             artwork = b;
+            artworkSeed = b != null ? (Color?)M3Theme.ExtractSeed(b) : null;
         }
 
         private void PushVolume()
@@ -892,13 +1326,9 @@ namespace DynamicIsland
         {
             if ((DateTime.Now - lastVolumePush).TotalMilliseconds < 45) return;
             lastVolumePush = DateTime.Now;
-            Brightness.Set(brightness);
+            Brightness.SetAsync(brightness);
         }
 
-        /// <summary>
-        /// True when the lock screen owns the desktop. OpenInputDesktop fails while the
-        /// secure desktop is up, which is the cheapest reliable signal.
-        /// </summary>
         private static bool IsWorkstationLocked()
         {
             IntPtr h = Native.OpenInputDesktop(0, false, Native.DESKTOP_SWITCHDESKTOP);
@@ -909,18 +1339,8 @@ namespace DynamicIsland
         }
 
         /// <summary>
-        /// Collapsed height. Cards for a finished/ringing event unfurl downward; a
-        /// smaller notice card is used for device arrivals and notifications.
-        /// </summary>
-        /// <summary>
-        /// True when the foreground window really fills the screen - a fullscreen video,
-        /// game or a browser in F11 - as opposed to a merely maximised window.
-        ///
-        /// The two are told apart by what Windows does to the frame. A maximised window
-        /// keeps a resizable frame, and Windows then places it a few pixels OUTSIDE the
-        /// monitor (measured here: -8..1688 on a monitor of 0..1680). A real fullscreen
-        /// window has no such frame and matches the monitor exactly. So a window that
-        /// spills past the screen edges is maximised, not fullscreen.
+        /// True when the foreground window fills the work area of the PRIMARY monitor
+        /// (the monitor where the island sits). Secondary monitors never flatten the island.
         /// </summary>
         private static bool IsFullscreenApp()
         {
@@ -939,15 +1359,8 @@ namespace DynamicIsland
                 Native.MONITORINFO mi = new Native.MONITORINFO();
                 mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
                 if (!Native.GetMonitorInfo(mon, ref mi)) return false;
+                if ((mi.dwFlags & Native.MONITORINFOF_PRIMARY) == 0) return false;
 
-                // Filling the work area means the window is using the whole screen: a
-                // browser in F11, a game, a video player, or a maximised window. A window
-                // that merely happens to be large does not reach the far edges.
-                //
-                // Checked against the work area rather than the monitor on purpose: a real
-                // fullscreen window and a maximised one both cover the work area, and both
-                // are the cases where the island gets in the way. The taskbar staying
-                // visible does not change that.
                 int tol = 2;
                 return r.Left <= mi.rcWork.Left + tol
                     && r.Top <= mi.rcWork.Top + tol
@@ -956,10 +1369,7 @@ namespace DynamicIsland
             }
             catch { return false; }
         }
-        /// <summary>
-        /// Diagnostic text describing what the fullscreen test sees right now. Used by
-        /// --fullscreen so the decision can be checked against a real window.
-        /// </summary>
+
         public static string DescribeFullscreen()
         {
             try
@@ -977,13 +1387,14 @@ namespace DynamicIsland
                 Native.GetWindowTextW(h, title, title.Capacity);
 
                 bool owner = Native.GetWindow(h, 4 /* GW_OWNER */) != IntPtr.Zero;
+                bool isPrimary = (mi.dwFlags & Native.MONITORINFOF_PRIMARY) != 0;
                 bool spills = r.Left < mi.rcMonitor.Left - 1 || r.Top < mi.rcMonitor.Top - 1
                            || r.Right > mi.rcMonitor.Right + 1 || r.Bottom > mi.rcMonitor.Bottom + 1;
 
                 return "window   : " + title + "\r\n"
                      + "rect     : L" + r.Left + " T" + r.Top + " R" + r.Right + " B" + r.Bottom + "\r\n"
                      + "monitor  : L" + mi.rcMonitor.Left + " T" + mi.rcMonitor.Top
-                     + " R" + mi.rcMonitor.Right + " B" + mi.rcMonitor.Bottom + "\r\n"
+                     + " R" + mi.rcMonitor.Right + " B" + mi.rcMonitor.Bottom + (isPrimary ? " (primary)" : " (secondary)") + "\r\n"
                      + "work area: L" + mi.rcWork.Left + " T" + mi.rcWork.Top
                      + " R" + mi.rcWork.Right + " B" + mi.rcWork.Bottom + "\r\n"
                      + "has owner: " + owner + "\r\n"
@@ -993,27 +1404,22 @@ namespace DynamicIsland
             catch (Exception ex) { return "error: " + ex.Message; }
         }
 
-        /// <summary>
-        /// Corner radius. Capsules are fully round; once the island grows past capsule
-        /// height the radius eases toward a rounded rectangle instead of snapping.
-        /// </summary>
+        /// <summary>Material You corner radius: full pill for capsules, 28dp Extra Large for cards & expanded panel.</summary>
         private static double CardRadius(double ph, double scale)
         {
             double capsule = ph / 2.0;
-            double card = 26 * scale;
+            double card = 28 * scale;
             if (capsule <= card) return capsule;
-            // blend as the height grows beyond a capsule
-            double grow = Anim.Clamp01((ph - IdleH * scale) / (34 * scale));
+            double grow = Anim.Clamp01((ph - IdleH * scale) / (36 * scale));
             return capsule + (card - capsule) * grow;
         }
+
         private double TargetHeight(Activity a)
         {
-            // fullscreen: a thin flat bar, whatever else wants to show
             if (fullscreen) return FlatH;
             if (a == null) return IdleH;
             switch (a.Kind)
             {
-                // these are always one-liners, regardless of any flag
                 case ActivityKind.Language:
                 case ActivityKind.Radio:
                     return IdleH;
@@ -1021,18 +1427,17 @@ namespace DynamicIsland
                 case ActivityKind.Notification:
                     return CardSmallH;
                 case ActivityKind.Download:
-                    return a.Finished ? CardBigH : IdleH;      // bar while downloading
+                    return a.Finished ? CardBigH : IdleH;
                 case ActivityKind.AppLaunch:
-                    return CardAppH;                            // a big icon needs room
+                    return CardAppH;
                 default:
                     return a.Finished ? CardBigH : IdleH;
             }
         }
 
-        /// <summary>Width for a card: a touch wider than the compact glyph capsule.</summary>
         private double TargetWidth(Activity a)
         {
-            if (fullscreen) return idleW;      // same length as always, just flat
+            if (fullscreen) return idleW;
             if (a == null) return idleW;
             switch (a.Kind)
             {
@@ -1040,92 +1445,198 @@ namespace DynamicIsland
                 case ActivityKind.Notification:
                     return NotifyW;
                 case ActivityKind.Language:
-                    return 74;                                  // just the layout code
+                    return 76;
                 case ActivityKind.Radio:
-                    return a.Label != null && a.Label.Length > 5 ? 118 : 96;
+                    return a.Label != null && a.Label.Length > 5 ? 124 : 102;
                 case ActivityKind.Download:
-                    return a.Finished ? FinishedW : DownloadW;  // the bar needs room for the name
+                    return a.Finished ? FinishedW : DownloadW;
                 case ActivityKind.AppLaunch:
                     return AppLaunchW;
                 default:
                     return a.Finished ? FinishedW : RunningW;
             }
         }
-        /// <summary>
-        /// Small padlock that appears beside the island while the workstation is locked.
-        /// Drawn on the RIGHT so it never collides with the detached microphone island.
-        /// </summary>
-        private void DrawLockGlyph(Graphics g, RectangleF pill, double s)
+
+        // --------------------------------------------- canonical pill geometry
+        private void ResolveDisplayModes(double op, double hp, out bool hudVisual,
+            out bool activityMode, out bool mediaMode, out bool chargePill,
+            out bool micPill, out bool micBadge, out bool chargeBadge)
         {
-            double d = 17 * s;
-            RectangleF box = new RectangleF((float)(pill.Right + 8 * s), (float)(pill.Y + (pill.Height - d) / 2),
-                (float)d, (float)d);
+            hudVisual = !fullscreen && hp > 0.02 && op < 0.5 && (hudMode || hp > 0.25);
+            activityMode = !fullscreen && !hudVisual && shown != null && op < 0.5;
+            mediaMode = !fullscreen && !hudVisual && !activityMode && media.HasTrack && op < 0.5;
+            chargePill = !fullscreen && !hudVisual && charging && !activityMode && !mediaMode && op < 0.5;
+            micPill = !fullscreen && !hudVisual && !charging && !activityMode && !mediaMode && dotShown && op < 0.5;
 
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(235, 8, 8, 10)))
-                g.FillEllipse(bg, box);
-            using (Pen rim = new Pen(Color.FromArgb(70, 255, 255, 255), (float)(1 * s)))
-                g.DrawEllipse(rim, box);
-
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float u = box.Width / 16f;
-            Color c = Color.FromArgb(235, 240, 240, 245);
-            using (Pen p = new Pen(c, Math.Max(1.1f, (float)(1.5 * s))))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-                g.DrawArc(p, cx - 2.6f * u, cy - 5.4f * u, 5.2f * u, 5.2f * u, 180, 180);
-            }
-            using (SolidBrush br = new SolidBrush(c))
-                FillRound(g, br, new RectangleF(cx - 3.6f * u, cy - 0.4f * u, 7.2f * u, 5.6f * u), 1.0f * u);
-            using (SolidBrush dark = new SolidBrush(Color.FromArgb(220, 12, 12, 16)))
-                g.FillEllipse(dark, cx - 0.9f * u, cy + 1.4f * u, 1.8f * u, 1.8f * u);
+            // Detached tonal chips sit beside the pill; never duplicate mic or draw in fullscreen
+            micBadge = !fullscreen && dotShown && !micPill && animW > MicIslandW + 8;
+            chargeBadge = !fullscreen && charging && !chargePill && (activityMode || mediaMode || op >= 0.5 || hudVisual);
         }
-        // --------------------------------------------------------------- input
 
-        /// <summary>Screen rects of the two activity control glyphs (left, right).</summary>
+        /// <summary>
+        /// Single source of truth for the pill's rectangle in canvas coordinates.
+        /// Used identically by Draw(), HitTest(), ComputePanelBoxes(), and mini-player/card hit tests.
+        /// </summary>
+        private RectangleF ComputePillRect(double canvasPxW, double s, out bool micBadge, out bool chargeBadge)
+        {
+            double op = Anim.Smooth(open);
+            double hp = Anim.Smooth(hud);
+            bool hudVisual, actMode, medMode, chgPill, mPill;
+            ResolveDisplayModes(op, hp, out hudVisual, out actMode, out medMode,
+                out chgPill, out mPill, out micBadge, out chargeBadge);
+
+            double top = (fullscreen ? 0 : TopMarginPx) * s;
+            double pw = animW * s;
+            double ph = animH * s;
+
+            double leftPad = micBadge ? (GapW + MicIslandW) * s : 0;
+            double rightPad = chargeBadge ? (GapW + ChargeBadgeW) * s : 0;
+            double totalW = leftPad + pw + rightPad;
+            double px = (canvasPxW - totalW) / 2.0 + leftPad + offsetX * s;
+
+            if (px < 0) px = 0;
+            if (px + pw > canvasPxW) px = Math.Max(0, canvasPxW - pw);
+
+            return new RectangleF((float)px, (float)top, (float)pw, (float)ph);
+        }
+
+        /// <summary>Pill bounding box in absolute screen coordinates.</summary>
+        public RectangleF PillScreenRect(Rectangle hostBounds, double s)
+        {
+            bool mb, cb;
+            RectangleF local = ComputePillRect(hostBounds.Width, s, out mb, out cb);
+            return new RectangleF(hostBounds.Left + local.X, hostBounds.Top + local.Y, local.Width, local.Height);
+        }
+
+        /// <summary>
+        /// Computes all expanded-panel interactive rectangles in screen coordinates,
+        /// using the exact same layout math as DrawPanel().
+        /// </summary>
+        public void ComputePanelBoxes(Rectangle hostBounds, double s,
+            out Rectangle volBox, out Rectangle brightBox, out Rectangle glyphBox, out Rectangle toggleBox,
+            out Rectangle prevBox, out Rectangle playBox, out Rectangle nextBox)
+        {
+            volBox = brightBox = glyphBox = toggleBox = Rectangle.Empty;
+            prevBox = playBox = nextBox = Rectangle.Empty;
+            if (!expanded || (hudMode && drag == 0) || animH < 130) return;
+
+            RectangleF pill = PillScreenRect(hostBounds, s);
+            RectangleF c = ContentRect(pill, s);
+            double pad = 16 * s;
+
+            toggleBox = new Rectangle((int)c.X, (int)pill.Y, (int)c.Width, (int)(50 * s));
+
+            // Hero media buttons (when a track is playing)
+            if (media.HasTrack)
+            {
+                RectangleF hero = new RectangleF((float)(c.X + pad), (float)(pill.Y + 56 * s),
+                    (float)(c.Width - pad * 2), (float)(74 * s));
+                RectangleF rp, rpp, rn;
+                HeroMediaButtonRects(hero, s, out rp, out rpp, out rn);
+                prevBox = Rectangle.Round(rp);
+                playBox = Rectangle.Round(rpp);
+                nextBox = Rectangle.Round(rn);
+            }
+
+            // Expressive M3 thick pill sliders
+            double row1Y = pill.Y + 142 * s;
+            double row2Y = pill.Y + 178 * s;
+            double rowH = 28 * s;
+            double trackX = c.X + pad + 34 * s;
+            double trackW = c.Width - pad * 2 - 34 * s - 46 * s;
+            if (trackW > 20)
+            {
+                volBox = new Rectangle((int)trackX, (int)row1Y, (int)trackW, (int)rowH);
+                brightBox = new Rectangle((int)trackX, (int)row2Y, (int)trackW, (int)rowH);
+            }
+            glyphBox = new Rectangle((int)(c.X + pad), (int)row1Y, (int)(32 * s), (int)rowH);
+        }
+
+        private static void HeroMediaButtonRects(RectangleF hero, double s,
+            out RectangleF prev, out RectangleF play, out RectangleF next)
+        {
+            double pad = 10 * s;
+            double cy = hero.Y + hero.Height / 2.0;
+            double smallD = 28 * s;
+            double playD = 34 * s;
+            double gap = 6 * s;
+
+            next = new RectangleF((float)(hero.Right - pad - smallD), (float)(cy - smallD / 2.0), (float)smallD, (float)smallD);
+            play = new RectangleF((float)(next.X - gap - playD), (float)(cy - playD / 2.0), (float)playD, (float)playD);
+            prev = new RectangleF((float)(play.X - gap - smallD), (float)(cy - smallD / 2.0), (float)smallD, (float)smallD);
+        }
+
+        private static bool IsCardActivity(Activity a)
+        {
+            if (a == null) return false;
+            return a.Kind == ActivityKind.Device || a.Kind == ActivityKind.Notification || a.Finished;
+        }
+
+        /// <summary>
+        /// Canonical bottom-corner button rectangles for activity cards.
+        /// Shared 1:1 between DrawCardButtons() and ActivityButtonRects().
+        /// </summary>
+        private static void CardButtonRects(RectangleF pill, double s, Activity a,
+            out RectangleF left, out RectangleF right)
+        {
+            left = RectangleF.Empty;
+            right = RectangleF.Empty;
+            if (a == null || !IsCardActivity(a)) return;
+
+            double pad = 12 * s;
+            double d = 26 * s;
+            double y = pill.Bottom - pad - d;
+            right = new RectangleF((float)(pill.Right - pad - d), (float)y, (float)d, (float)d);
+            if (a.Kind == ActivityKind.Alarm || (a.Kind == ActivityKind.Timer && a.Finished))
+                left = new RectangleF((float)(pill.X + pad), (float)y, (float)d, (float)d);
+        }
+
+        /// <summary>Screen rects of the activity controls, matching drawn geometry exactly.</summary>
         private bool ActivityButtonRects(out Rectangle left, out Rectangle right)
         {
             left = Rectangle.Empty; right = Rectangle.Empty;
-            if (host == null || shown == null) return false;
-            Rectangle b = host.Bounds;
-            double s = host.ScaleForIsland;
-            double pw = animW * s, ph = animH * s;
-            double pillX = b.Left + (b.Width - pw) / 2 + offsetX * s + (dotShown && media.HasTrack ? (GapW + MicIslandW) * s : 0);
-            double pillY = b.Top + TopMarginPx * s;
-            double pad = 10 * s, d = 22 * s;
-            double cy = pillY + ph / 2;
-            right = new Rectangle((int)(pillX + pw - pad - d), (int)(cy - d / 2), (int)d, (int)d);
-            left = new Rectangle((int)(right.Left - d - 6 * s), (int)(cy - d / 2), (int)d, (int)d);
-            return true;
+            if (host == null || shown == null || fullscreen) return false;
+            RectangleF pill = PillScreenRect(host.Bounds, host.ScaleForIsland);
+            if (IsCardActivity(shown))
+            {
+                RectangleF lf, rf;
+                CardButtonRects(pill, host.ScaleForIsland, shown, out lf, out rf);
+                left = lf.IsEmpty ? Rectangle.Empty : Rectangle.Round(lf);
+                right = rf.IsEmpty ? Rectangle.Empty : Rectangle.Round(rf);
+                return !left.IsEmpty || !right.IsEmpty;
+            }
+            // Compact running stopwatch / timer: tapping the capsule toggles pause/resume
+            if (shown.Kind == ActivityKind.Stopwatch || shown.Kind == ActivityKind.Timer)
+            {
+                left = Rectangle.Round(pill);
+                return true;
+            }
+            return false;
         }
 
-        /// <summary>Rects for the mini-player controls, in absolute screen pixels.</summary>
         public Rectangle SeekBarScreenRect()
         {
-            if (host == null || !media.HasTrack || media.DurationMs <= 1000) return Rectangle.Empty;
-            Rectangle b = host.Bounds;
+            if (host == null || !media.HasTrack || media.DurationMs <= 1000 || expanded || fullscreen)
+                return Rectangle.Empty;
             double s = host.ScaleForIsland;
-            double pw = animW * s, ph = animH * s;
-            double pillX = b.Left + (b.Width - pw) / 2 + offsetX * s + (dotShown && media.HasTrack ? (GapW + 16) * s : 0);
-            double pad = 10 * s;
-            float barH = (float)(2.6 * s);
-            float barY = (float)(b.Top + TopMarginPx * s + ph) - (float)pad * 0.75f;
-            // a generous vertical grab band around a thin bar
-            return new Rectangle((int)(pillX + pad), (int)(barY - 7 * s),
-                (int)(pw - pad * 2), (int)(barH + 14 * s));
+            RectangleF pill = PillScreenRect(host.Bounds, s);
+            double pad = 14 * s;
+            float barH = (float)(3.2 * s);
+            float barY = pill.Bottom - (float)(5.5 * s);
+            return new Rectangle((int)(pill.X + pad), (int)(barY - 6 * s),
+                (int)Math.Max(0, pill.Width - pad * 2), (int)(barH + 12 * s));
         }
 
-        /// <summary>Where tapping skips to the next track (the right side of the pill).</summary>
         public Rectangle NextZoneScreenRect()
         {
-            if (host == null || !media.HasTrack) return Rectangle.Empty;
-            Rectangle b = host.Bounds;
+            if (host == null || !media.HasTrack || expanded || fullscreen) return Rectangle.Empty;
             double s = host.ScaleForIsland;
-            double pw = animW * s, ph = animH * s;
-            double pillX = b.Left + (b.Width - pw) / 2 + offsetX * s + (dotShown && media.HasTrack ? (GapW + 16) * s : 0);
-            return new Rectangle((int)(pillX + pw * 0.6), (int)(b.Top + TopMarginPx * s),
-                (int)(pw * 0.4), (int)ph);
+            RectangleF pill = PillScreenRect(host.Bounds, s);
+            return new Rectangle((int)(pill.X + pill.Width * 0.65), (int)pill.Y,
+                (int)(pill.Width * 0.35), (int)(pill.Height - 10 * s));
         }
 
+        // --------------------------------------------------------------- input
         public void OnMouseMove(Point screen)
         {
             if (drag == 3 && monitor != null)
@@ -1183,7 +1694,42 @@ namespace DynamicIsland
         {
             if (!host.HitTest(screen)) return;
 
-            // ---- live activity controls ----
+            bool panelOpen = expanded && !(hudMode && drag == 0) && animH >= 130;
+
+            if (panelOpen)
+            {
+                // Expanded panel media controls
+                if (media.HasTrack && monitor != null)
+                {
+                    if (host.BoxPrev().Contains(screen)) { monitor.SkipPrevious(); host.NeedFrame(); return; }
+                    if (host.BoxPlayPause().Contains(screen)) { monitor.TogglePlayPause(); host.NeedFrame(); return; }
+                    if (host.BoxNext().Contains(screen)) { monitor.SkipNext(); host.NeedFrame(); return; }
+                }
+
+                // Expanded panel sliders
+                Rectangle vb = host.BoxVolume(), bb = host.BoxBrightness();
+                if (vb.Width > 4 && vb.Contains(screen))
+                {
+                    drag = 1;
+                    double f = Anim.Clamp01((screen.X - vb.Left) / (double)vb.Width);
+                    volume = (float)f; muted = false; PushVolume();
+                    host.NeedFrame();
+                    return;
+                }
+                if (bb.Width > 4 && bb.Contains(screen) && brightness >= 0)
+                {
+                    drag = 2;
+                    double f = Anim.Clamp01((screen.X - bb.Left) / (double)bb.Width);
+                    int span = Math.Max(1, Brightness.Max - Brightness.Min);
+                    brightness = Brightness.Min + (int)Math.Round(f * span);
+                    PushBrightness();
+                    host.NeedFrame();
+                    return;
+                }
+                return;
+            }
+
+            // ---- collapsed live activity controls ----
             if (shown != null && activities != null)
             {
                 Rectangle left, right;
@@ -1200,15 +1746,14 @@ namespace DynamicIsland
                 }
             }
 
-            // mini-player controls come first: they live in the same collapsed pill
-            if (media.HasTrack)
+            // ---- collapsed mini-player controls ----
+            if (media.HasTrack && shown == null)
             {
                 Rectangle bar = SeekBarScreenRect();
                 if (bar.Width > 4 && bar.Contains(screen))
                 {
                     drag = 3;
-                    Rectangle full = new Rectangle(bar.Left, bar.Top, bar.Width, bar.Height);
-                    double f = Anim.Clamp01((screen.X - full.Left) / (double)full.Width);
+                    double f = Anim.Clamp01((screen.X - bar.Left) / (double)bar.Width);
                     seekPreviewMs = (long)(f * media.DurationMs);
                     host.NeedFrame();
                     return;
@@ -1221,18 +1766,15 @@ namespace DynamicIsland
                     return;
                 }
             }
-
-            Rectangle vb = host.BoxVolume(), bb = host.BoxBrightness();
-            if (vb.Width > 4 && vb.Contains(screen)) { drag = 1; return; }
-            if (bb.Width > 4 && bb.Contains(screen)) { drag = 2; return; }
         }
 
         /// <summary>
-        /// Left / right control taps for the visible activity.
-        ///   stopwatch : left = pause-resume, right = reset
-        ///   timer     : left = pause-resume (or reset when ringing), right = reset / stop
-        ///   alarm     : left = snooze 10 minutes, right = dismiss
-        ///   notice    : either = dismiss
+        /// Left / right control taps for the visible activity:
+        ///   stopwatch       : left = pause/resume, right = reset
+        ///   timer (running) : left = pause/resume, right = reset
+        ///   timer (finished): left = reset,        right = dismiss (matches drawn icons)
+        ///   alarm           : left = snooze 10m,   right = dismiss
+        ///   notice / device : either = dismiss
         /// </summary>
         private void HandleActivityButton(Activity a, bool isLeft)
         {
@@ -1245,7 +1787,14 @@ namespace DynamicIsland
                     break;
 
                 case ActivityKind.Timer:
-                    if (isLeft) activities.ToggleTimer(); else activities.ResetTimer();
+                    if (a.Finished)
+                    {
+                        if (isLeft) activities.ResetTimer(); else activities.DismissTimer();
+                    }
+                    else
+                    {
+                        if (isLeft) activities.ToggleTimer(); else activities.ResetTimer();
+                    }
                     break;
 
                 case ActivityKind.Alarm:
@@ -1290,8 +1839,8 @@ namespace DynamicIsland
                 return;
             }
             if (drag == 1) Audio.SetVolume(volume);
-            else if (drag == 2) Brightness.Set(brightness);
-            else if (host.HitTest(screen))
+            else if (drag == 2) Brightness.SetAsync(brightness);
+            else if (host.HitTest(screen) && expanded)
             {
                 if (host.BoxGlyph().Contains(screen))
                 {
@@ -1312,21 +1861,32 @@ namespace DynamicIsland
 
         public void OnWheel(bool up)
         {
+            if (volume < 0) PollVolume(true);
             if (volume < 0) return;
-            volume = (float)Anim.Clamp01(volume + (up ? 0.02 : -0.02));
+            volume = (float)Anim.Clamp01(volume + (up ? 0.04 : -0.04));
             muted = false;
             Audio.SetVolume(volume);
             hudShownAt = DateTime.Now;
             hudMode = true;
-            host.NeedFrame();
+            if (host != null) host.NeedFrame();
         }
 
         // ---------------------------------------------------------------- tick
         public void Tick(double dt)
         {
-            if (hudMode && drag == 0 && (DateTime.Now - hudShownAt).TotalSeconds > 2.6) hudMode = false;
+            if (hudMode && drag == 0 && (DateTime.Now - hudShownAt).TotalSeconds > 2.4) hudMode = false;
 
-            // live activities advance here, on the UI thread
+            // Smooth Material You dynamic colour transition
+            if (!M3Theme.Close(pal.Primary, targetPal.Primary) || !M3Theme.Close(pal.SurfaceContainer, targetPal.SurfaceContainer))
+            {
+                double blend = 1.0 - Math.Exp(-dt * 6.0);
+                pal = M3Theme.Lerp(pal, targetPal, blend);
+            }
+            else
+            {
+                pal = targetPal;
+            }
+
             digitsT += dt;
             if (activities != null)
             {
@@ -1335,8 +1895,7 @@ namespace DynamicIsland
             }
             else shown = null;
 
-            // Privacy polling runs on a pool thread: it walks CoreAudio sessions and
-            // the registry, which must never stall the animation.
+            // Background privacy poll
             if ((DateTime.Now - lastPrivacyPoll).TotalMilliseconds > 600 && !privacyPolling)
             {
                 lastPrivacyPoll = DateTime.Now;
@@ -1356,10 +1915,30 @@ namespace DynamicIsland
             {
                 if (privacyDirty) { privacyDirty = false; ApplyPrivacy(privacyPending); }
             }
-            // lock screen: a small padlock appears beside the island
-            // fullscreen: collapse to a flat bar so no tab strip is covered.
-            // Only the live island polls this; a standalone probe (snapshot / --selftest)
-            // must stay deterministic, otherwise the foreground window changes its size.
+
+            // Apply async brightness read
+            lock (brightnessLock)
+            {
+                if (brightnessDirty)
+                {
+                    brightnessDirty = false;
+                    if (drag != 2) brightness = brightnessPending;
+                }
+            }
+
+            // Background media poll
+            double mediaInterval = media.Playing ? 1100 : 2800;
+            if ((DateTime.Now - lastMediaPoll).TotalMilliseconds > mediaInterval)
+            {
+                lastMediaPoll = DateTime.Now;
+                PollMediaAsync();
+            }
+            lock (mediaLock)
+            {
+                if (mediaDirty) { mediaDirty = false; ApplyMedia(mediaPending); }
+            }
+
+            // Fullscreen & lock screen checks (only for live window)
             if (host != null && (DateTime.Now - lastFullscreenPoll).TotalMilliseconds > 400)
             {
                 lastFullscreenPoll = DateTime.Now;
@@ -1367,21 +1946,20 @@ namespace DynamicIsland
                 try { fullscreen = IsFullscreenApp(); } catch { }
                 if (fullscreen != wasFull)
                 {
-                    if (fullscreen) expanded = false;      // never cover a fullscreen app
+                    if (fullscreen) { expanded = false; hudMode = false; }
                     host.NeedFrame();
                 }
             }
 
-            if ((DateTime.Now - lastLockPoll).TotalMilliseconds > 900)
+            if (host != null && (DateTime.Now - lastLockPoll).TotalMilliseconds > 900)
             {
                 lastLockPoll = DateTime.Now;
                 bool was = locked;
                 try { locked = IsWorkstationLocked(); } catch { }
-                if (locked != was && host != null) host.NeedFrame();
+                if (locked != was) host.NeedFrame();
             }
 
-            // charging badge: the text feeds the pill, the flag decides whether the badge
-            // rides inside the island or gets its own small island on the right
+            // Charging badge state (never overwritten by PollSlow)
             charging = false;
             chargeText = "";
             Activity ch = activities == null ? null : activities.Charging;
@@ -1391,70 +1969,62 @@ namespace DynamicIsland
                 chargeText = ch.GotBytes < 0 ? "" : ch.GotBytes + "%";
             }
 
-            double mediaInterval = media.Playing ? 1200 : 3000;
-            if ((DateTime.Now - lastMediaPoll).TotalMilliseconds > mediaInterval)
-            { lastMediaPoll = DateTime.Now; PollMedia(); }
-
-            // breathing indicator for the privacy pill
             pulseT += dt;
-            pulse = (int)Math.Round((Math.Sin(pulseT * 2.4) * 0.5 + 0.5) * 255);
+            pulse = (int)Math.Round((Math.Sin(pulseT * 2.6) * 0.5 + 0.5) * 255);
 
-            // A microphone in use shows as a small orange dot, NOT text. When a track is
-            // also playing the dot detaches and floats to the left of the pill.
-            // A live activity (stopwatch / timer / alarm / notice) outranks both.
-            bool activityMode = !expanded && shown != null;
-            bool mediaMode = !expanded && !activityMode && media.HasTrack;
-            bool micOnly = !expanded && !activityMode && !mediaMode && privacy.Any;
+            bool hudActive = hudMode && drag == 0 && !fullscreen;
+            bool activityMode = !expanded && !hudActive && shown != null;
+            bool mediaMode = !expanded && !hudActive && !activityMode && media.HasTrack;
+            bool chargeOnly = !expanded && !hudActive && !activityMode && !mediaMode && charging;
+            bool micOnly = !expanded && !hudActive && !activityMode && !mediaMode && !charging && privacy.Any;
             dotShown = privacy.Any;
 
-            if (expanded)
+            if (fullscreen)
             {
-                if (hudMode && drag == 0)
-                {
-                    // explicit ease-out: more predictable than a spring for this small pop
-                    open = 0; velOpen = 0;
-                    double hudT = Anim.EaseOut((DateTime.Now - hudShownAt).TotalSeconds, HudDuration);
-                    animW = Anim.Lerp(idleW, HudW, hudT);
-                    animH = IdleH;
-                }
-                else
-                {
-                    Anim.Spring(ref animW, ref velW, openW, dt, 4.4, 0.72);
-                    Anim.Spring(ref animH, ref velH, OpenH, dt, 4.4, 0.72);
-                }
+                Anim.Spring(ref animW, ref velW, idleW, dt, 4.4, 0.76);
+                Anim.Spring(ref animH, ref velH, FlatH, dt, 4.4, 0.76);
             }
-            else if (fullscreen)
+            else if (hudActive)
             {
-                // Fullscreen overrides every other size rule: the capsule must stay flat.
-                // These branches each used to hardcode IdleH, and they were quietly winning
-                // over the flat target - the island ended up pinned to the top but tall.
-                Anim.Spring(ref animW, ref velW, idleW, dt, 4.4, 0.72);
-                Anim.Spring(ref animH, ref velH, FlatH, dt, 4.4, 0.72);
+                // Volume HUD pops cleanly whether hovered or collapsed
+                Anim.Spring(ref animW, ref velW, HudW, dt, 5.2, 0.78);
+                Anim.Spring(ref animH, ref velH, IdleH, dt, 5.2, 0.78);
+            }
+            else if (expanded)
+            {
+                Anim.Spring(ref animW, ref velW, openW, dt, 4.4, 0.74);
+                Anim.Spring(ref animH, ref velH, OpenH, dt, 4.4, 0.74);
             }
             else if (activityMode)
             {
-                // a running timer is just a glyph; a finished one unfurls downward
-                Anim.Spring(ref animW, ref velW, TargetWidth(shown), dt, 4.7, 0.72);
-                Anim.Spring(ref animH, ref velH, TargetHeight(shown), dt, 4.7, 0.72);
-            }
-            else if (micOnly)
-            {
-                // the island KEEPS its resting width - only the icon and rim change
-                Anim.Spring(ref animW, ref velW, idleW, dt, 4.6, 0.72);
-                Anim.Spring(ref animH, ref velH, IdleH, dt, 4.6, 0.72);
+                Anim.Spring(ref animW, ref velW, TargetWidth(shown), dt, 4.7, 0.74);
+                Anim.Spring(ref animH, ref velH, TargetHeight(shown), dt, 4.7, 0.74);
             }
             else if (mediaMode)
             {
-                Anim.Spring(ref animW, ref velW, MediaW, dt, 4.6, 0.72);
-                Anim.Spring(ref animH, ref velH, IdleH, dt, 4.6, 0.72);
+                Anim.Spring(ref animW, ref velW, MediaW, dt, 4.6, 0.74);
+                Anim.Spring(ref animH, ref velH, IdleH, dt, 4.6, 0.74);
+            }
+            else if (chargeOnly)
+            {
+                Anim.Spring(ref animW, ref velW, Math.Max(idleW, ChargePillW), dt, 4.6, 0.74);
+                Anim.Spring(ref animH, ref velH, IdleH, dt, 4.6, 0.74);
+            }
+            else if (micOnly)
+            {
+                Anim.Spring(ref animW, ref velW, idleW, dt, 4.6, 0.74);
+                Anim.Spring(ref animH, ref velH, IdleH, dt, 4.6, 0.74);
             }
             else
             {
-                Anim.Spring(ref animW, ref velW, idleW, dt, 4.4, 0.72);
-                Anim.Spring(ref animH, ref velH, IdleHeightFor(idleW), dt, 4.4, 0.72);
+                Anim.Spring(ref animW, ref velW, idleW, dt, 4.4, 0.74);
+                Anim.Spring(ref animH, ref velH, IdleHeightFor(idleW), dt, 4.4, 0.74);
             }
-            Anim.Spring(ref open, ref velOpen, (expanded && !(hudMode && drag == 0)) ? 1 : 0, dt, 5.0);
-            Anim.Spring(ref hud, ref velHud, (hudMode && !expanded) || (hudMode && drag != 0) ? 1 : 0, dt, 5.2);
+
+            double openTarget = (expanded && !hudActive && !fullscreen) ? 1.0 : 0.0;
+            double hudTarget = hudActive ? 1.0 : 0.0;
+            Anim.Spring(ref open, ref velOpen, openTarget, dt, 5.2);
+            Anim.Spring(ref hud, ref velHud, hudTarget, dt, 5.6);
 
             if ((DateTime.Now - lastSlowPoll).TotalSeconds > 4) { lastSlowPoll = DateTime.Now; PollSlow(); }
             PollVolume(false);
@@ -1464,96 +2034,80 @@ namespace DynamicIsland
         public void Draw(Graphics g, double scale)
         {
             int cw = (int)Math.Round(ViewW * scale);
-            int ch = (int)Math.Round(CanvasH * scale);
             g.Clear(Color.Transparent);
 
-            // In fullscreen the island hugs the very top edge, so it covers as little of
-            // the application as possible; otherwise it keeps its normal inset.
-            double top = (fullscreen ? 0 : TopMarginPx) * scale;
-            double pw = animW * scale;
-            double ph = animH * scale;
-            // when the microphone dot is detached it sits to the LEFT of the pill, so the
-            // pill shifts right and the whole pair stays centred on the screen
-            // room on the left for the detached microphone island, whatever is showing
-            // room on the left for the detached microphone and on the right for the
-            // charging badge, so neither overlaps whatever is showing
-            double groupPad = 0;
-            if (dotShown && (media.HasTrack || shown != null)) groupPad += (GapW + MicIslandW + 4) * scale;
-            if (charging && (media.HasTrack || shown != null)) groupPad += (GapW + ChargeBadgeW + 4) * scale;
-            double px = (cw - pw - groupPad) / 2.0 + groupPad + offsetX * scale;
-            // keep the shifted pill on screen (the badges may still clip at the edge, which
-            // is the point of moving the island toward a corner)
-            if (px < 0) px = 0;
-            if (px + pw > cw) px = cw - pw;
-            // cards keep a rounded-rect corner; capsules stay fully round
-            double rad = CardRadius(ph, scale);
+            double op = Anim.Smooth(open);
+            double hp = Anim.Smooth(hud);
+            bool hudVisual, activityMode, mediaMode, chargePill, micPill, micBadge, chargeBadge;
+            ResolveDisplayModes(op, hp, out hudVisual, out activityMode, out mediaMode,
+                out chargePill, out micPill, out micBadge, out chargeBadge);
 
-            RectangleF pill = new RectangleF((float)px, (float)top, (float)pw, (float)ph);
+            bool mb2, cb2;
+            RectangleF pill = ComputePillRect(cw, scale, out mb2, out cb2);
+            double rad = CardRadius(pill.Height, scale);
 
+            // ---- M3 Elevation Shadow ----
             Guard("Shadow", delegate
             {
-                // --- soft contact shadow: a few faint bands, brightest just below the pill
                 for (int i = 4; i >= 1; i--)
                 {
-                    double grow = i * 1.5 * scale;
-                    RectangleF sr = new RectangleF((float)(px - grow + 1.5), (float)(top - grow * 0.25 + 1.0),
-                        (float)(pw + grow * 2 - 3), (float)(ph + grow * 1.35));
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(5, 0, 0, 0)))
-                        FillRound(g, b, sr, (float)(rad + grow));
+                    double grow = i * 1.8 * scale;
+                    double yOff = i * 1.1 * scale;
+                    RectangleF sr = new RectangleF((float)(pill.X - grow * 0.8), (float)(pill.Y + yOff),
+                        (float)(pill.Width + grow * 1.6), (float)(pill.Height + grow * 1.05));
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(7, 0, 0, 0)))
+                        FillRound(g, b, sr, (float)(rad + grow * 0.6));
                 }
             });
 
+            // ---- Material You Tonal Surface Shell ----
             Guard("Pill", delegate
             {
-                // while the microphone is in use the island takes on the orange accent
-                // from the reference: orange rim, faintly warm body
-                bool micAccent = dotShown && !media.HasTrack;
+                Color topCol = pal.SurfaceContainer;
+                Color botCol = pal.SurfaceLowest;
+                Color rimCol = M3Theme.WithAlpha(pal.OutlineVariant, 155);
+
+                if (micPill)
+                {
+                    topCol = M3Theme.LerpColor(pal.SurfaceContainer, M3Theme.MicContainer, 0.55);
+                    botCol = M3Theme.LerpColor(pal.SurfaceLowest, M3Theme.MicContainer, 0.35);
+                    rimCol = M3Theme.MicRim;
+                }
+                else if (chargePill)
+                {
+                    topCol = M3Theme.LerpColor(pal.SurfaceContainer, M3Theme.ChargeContainer, 0.55);
+                    botCol = M3Theme.LerpColor(pal.SurfaceLowest, M3Theme.ChargeContainer, 0.35);
+                    rimCol = M3Theme.ChargeRim;
+                }
+                else if (activityMode && shown != null && shown.Finished && shown.Kind != ActivityKind.Radio)
+                {
+                    Color sem = shown.Kind == ActivityKind.Download ? M3Theme.ChargeContainer
+                              : shown.Kind == ActivityKind.Timer ? M3Theme.TimerContainer
+                              : M3Theme.AlarmContainer;
+                    topCol = M3Theme.LerpColor(pal.SurfaceContainer, sem, 0.40);
+                    botCol = M3Theme.LerpColor(pal.SurfaceLowest, sem, 0.22);
+                }
 
                 using (GraphicsPath path = Round(pill, (float)rad))
                 {
                     using (LinearGradientBrush lg = new LinearGradientBrush(
-                        new RectangleF(pill.X, pill.Y, pill.Width, Math.Max(2, pill.Height)),
-                        micAccent ? Color.FromArgb(255, 26, 15, 5) : Color.FromArgb(255, 16, 16, 18),
-                        micAccent ? Color.FromArgb(255, 8, 6, 4) : Color.FromArgb(255, 3, 3, 5), 90f))
+                        new RectangleF(pill.X, pill.Y, pill.Width, Math.Max(2f, pill.Height)),
+                        topCol, botCol, 90f))
                         g.FillPath(lg, path);
 
-                    int rimIn = micAccent ? 70 : 24;
-                    using (Pen pen = new Pen(Color.FromArgb(rimIn, 255, 255, 255), (float)(1.0 * scale)))
-                        g.DrawPath(pen, Round(new RectangleF(pill.X + 0.6f, pill.Y + 1.1f,
-                            pill.Width - 1.2f, pill.Height - 1.6f), (float)Math.Max(1, rad - 1)));
+                    // Subtle top tonal highlight inside border
+                    RectangleF inner = new RectangleF(pill.X + 0.8f, pill.Y + 0.8f,
+                        Math.Max(1f, pill.Width - 1.6f), Math.Max(1f, pill.Height - 1.6f));
+                    using (GraphicsPath innerPath = Round(inner, (float)Math.Max(1, rad - 0.8)))
+                    using (Pen hi = new Pen(M3Theme.WithAlpha(pal.Primary, (micPill || chargePill) ? 28 : 34), (float)(1.0 * scale)))
+                        g.DrawPath(hi, innerPath);
 
-                    using (Pen pen = micAccent
-                        ? new Pen(MicRim, (float)(1.5 * scale))
-                        : new Pen(Color.FromArgb(46, 255, 255, 255), (float)(1.0 * scale)))
+                    using (Pen pen = new Pen(rimCol, (float)((micPill || chargePill ? 1.5 : 1.1) * scale)))
                         g.DrawPath(pen, path);
                 }
             });
 
-            // The microphone island lives OUTSIDE the pill on the LEFT, the charging badge
-            // on the RIGHT. Both are drawn before the clip is installed, so a tall event
-            // card can never cut them off.
-            GraphicsState state = g.Save();
-            using (GraphicsPath clip = Round(pill, (float)rad)) g.SetClip(clip);
-
-            double op = Anim.Smooth(open);
-            double hp = Anim.Smooth(hud);
-            bool activityMode = shown != null && op < 0.5;
-            bool mediaMode = !activityMode && media.HasTrack && op < 0.5;
-            bool detached = mediaMode && dotShown;
-
-            // The charge pill takes the island when nothing louder is happening. The
-            // microphone does not count as "louder": it lives beside the island, not in it.
-            // When both are idle there is only room for one, and the percentage is the more
-            // useful of the two, so the microphone yields for those few seconds.
-            bool chargePill = charging && !activityMode && !mediaMode && op < 0.5;
-            bool micPill = !charging && !activityMode && !mediaMode && dotShown && op < 0.5;
-
-            // A card or the player takes the island, so charging steps aside to the right.
-            bool chargeBadge = charging && (activityMode || mediaMode || op >= 0.5);
-            bool micBadge = dotShown && animW > MicIslandW + 8 && !chargePill;
-
-            g.Restore(state);
-
+            // ---- Detached M3 Tonal Chips (outside pill clip) ----
             if (micBadge) Guard("MicIslandLeft", delegate
             {
                 dotW = MicIslandW * scale;
@@ -1574,256 +2128,351 @@ namespace DynamicIsland
             });
             else { chgX = 0; chgW = 0; }
 
-            state = g.Save();
-            using (GraphicsPath clip2 = Round(pill, (float)rad)) g.SetClip(clip2);
+            // ---- Clipped Pill Interior ----
+            GraphicsState state = g.Save();
+            using (GraphicsPath clip = Round(pill, (float)rad)) g.SetClip(clip);
 
-            // collapsed: a plain black pill. Nothing is drawn unless something happens.
-            // In fullscreen the flat capsule carries colours only, never content.
             if (fullscreen)
             {
-                /* the bands below are all it shows */
+                // Fullscreen flat capsule shows tonal status bands only
             }
-            else if (activityMode) Guard("Activity", delegate { DrawActivity(g, pill, scale, shown); });
-            else if (mediaMode) Guard("Media", delegate { DrawMiniPlayer(g, pill, scale, detached); });
-            else if (chargePill) Guard("ChargePill", delegate { DrawChargePill(g, pill, scale); });
-            else if (micPill) Guard("MicIsland", delegate { DrawMicIsland(g, pill, scale); });
+            else if (hudVisual)
+            {
+                Guard("Hud", delegate { DrawHud(g, pill, scale, Anim.Clamp01(hp)); });
+            }
+            else if (activityMode)
+            {
+                Guard("Activity", delegate { DrawActivity(g, pill, scale, shown); });
+            }
+            else if (mediaMode)
+            {
+                Guard("Media", delegate { DrawMiniPlayer(g, pill, scale); });
+            }
+            else if (chargePill)
+            {
+                Guard("ChargePill", delegate { DrawChargePill(g, pill, scale); });
+            }
+            else if (micPill)
+            {
+                Guard("MicIsland", delegate { DrawMicIsland(g, pill, scale); });
+            }
+            else if (op < 0.05 && pill.Width >= 40 * scale)
+            {
+                // Minimal Material You resting pill accent dot
+                float dotD = (float)(5.5 * scale);
+                using (SolidBrush br = new SolidBrush(M3Theme.WithAlpha(pal.Primary, 165)))
+                    g.FillEllipse(br, pill.Right - (float)(14 * scale) - dotD / 2f,
+                        pill.Y + (pill.Height - dotD) / 2f, dotD, dotD);
+            }
 
-            if (!fullscreen && hp > 0.02 && op < 0.6 && !mediaMode && !micPill && !activityMode && !chargePill)
-                Guard("Hud", delegate { DrawHud(g, pill, scale, Anim.Clamp01(hp) * (1 - op)); });
-            if (!fullscreen && op > 0.02 && !(hudMode && drag == 0))
+            if (!fullscreen && op > 0.02 && !hudVisual)
                 Guard("Panel", delegate { DrawPanel(g, pill, scale, Anim.Clamp01(op)); });
 
             g.Restore(state);
 
-            // The status colours belong to the flat fullscreen capsule only. In the normal
-            // island the real content (icon, player, card) already says what is happening,
-            // and the strips there just looked like stray highlights.
             if (fullscreen) Guard("Bands", delegate { DrawBands(g, pill, scale, BandColors()); });
 
-            // lock screen: a small padlock beside the island
-            if (locked && !expanded) Guard("Lock", delegate { DrawLockGlyph(g, pill, scale); });
+            // Lock badge sits right of the charging badge when both are visible
+            if (locked && !expanded && !fullscreen)
+                Guard("Lock", delegate { DrawLockGlyph(g, pill, scale, chargeBadge); });
         }
 
-        /// <summary>
-        /// The microphone island: a compact capsule with the orange rim and the
-        /// microphone glyph, matching the reference screenshot.
-        /// </summary>
+        private void DrawLockGlyph(Graphics g, RectangleF pill, double s, bool afterChargeBadge)
+        {
+            double d = 22 * s;
+            double leftX = afterChargeBadge ? (chgX + chgW + GapW * s) : (pill.Right + GapW * s);
+            double cy = pill.Y + Math.Min(pill.Height, IdleH * s) / 2.0;
+            RectangleF box = new RectangleF((float)leftX, (float)(cy - d / 2.0), (float)d, (float)d);
+
+            using (SolidBrush bg = new SolidBrush(pal.SecondaryContainer))
+                g.FillEllipse(bg, box);
+            using (Pen rim = new Pen(M3Theme.WithAlpha(pal.OutlineVariant, 180), (float)(1.1 * s)))
+                g.DrawEllipse(rim, box);
+
+            float cx = box.X + box.Width / 2f, mcy = box.Y + box.Height / 2f;
+            float u = box.Width / 16f;
+            Color c = pal.OnSecondaryContainer;
+            using (Pen p = new Pen(c, Math.Max(1.1f, (float)(1.5 * s))))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, cx - 2.6f * u, mcy - 5.2f * u, 5.2f * u, 5.2f * u, 180, 180);
+            }
+            using (SolidBrush br = new SolidBrush(c))
+                FillRound(g, br, new RectangleF(cx - 3.6f * u, mcy - 0.3f * u, 7.2f * u, 5.5f * u), 1.2f * u);
+            using (SolidBrush dark = new SolidBrush(pal.SecondaryContainer))
+                g.FillEllipse(dark, cx - 0.9f * u, mcy + 1.5f * u, 1.8f * u, 1.8f * u);
+        }
+
+        // --------------------------------------------- mic & charging M3 chips
         private void DrawMicIsland(Graphics g, RectangleF pill, double s)
         {
-            // the island keeps its full width; the icon sits on the left, inset like
-            // the music player's disc so the layout stays consistent
             double pad = 10 * s;
-            double side = Math.Min(pill.Height * 0.58, pill.Width - pad * 2);   // compact glyph
+            double side = Math.Min(pill.Height * 0.56, pill.Width - pad * 2);
             if (side < 6 * s) return;
             RectangleF icon = new RectangleF((float)(pill.X + pad), (float)(pill.Y + (pill.Height - side) / 2),
                 (float)side, (float)side);
-            DrawMicGlyph(g, icon, s, MicInk, 255);
+            DrawMicGlyph(g, icon, s, M3Theme.MicPrimary, 255);
+
+            // Soft breathing dot on the right when wide enough
+            if (pill.Width >= 54 * s)
+            {
+                float d = (float)(6.5 * s);
+                int a = 110 + (int)(pulse * 0.55);
+                using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(M3Theme.MicPrimary, a)))
+                    g.FillEllipse(b, pill.Right - (float)(14 * s) - d / 2f,
+                        pill.Y + (pill.Height - d) / 2f, d, d);
+            }
         }
 
-        /// <summary>The separate little microphone island: capsule, orange rim, icon.</summary>
         private void DrawMicIslandShape(Graphics g, RectangleF box, double s)
         {
-            float rad = (float)(box.Height / 2.0);
+            float rad = box.Height / 2f;
             using (GraphicsPath path = Round(box, rad))
             {
-                using (LinearGradientBrush lg = new LinearGradientBrush(
-                    new RectangleF(box.X, box.Y, box.Width, Math.Max(2, box.Height)),
-                    Color.FromArgb(255, 22, 13, 4), MicBody, 90f))
-                    g.FillPath(lg, path);
-                using (Pen pen = new Pen(MicRim, (float)(1.4 * s)))
+                using (SolidBrush fill = new SolidBrush(M3Theme.MicContainer))
+                    g.FillPath(fill, path);
+                int rimAlpha = 140 + (int)(pulse * 0.40);
+                using (Pen pen = new Pen(M3Theme.WithAlpha(M3Theme.MicPrimary, rimAlpha), (float)(1.4 * s)))
                     g.DrawPath(pen, path);
             }
 
-            // glyph, centred inside this small island
-            double side = Math.Min(box.Width, box.Height) * 0.72;
+            double side = Math.Min(box.Width, box.Height) * 0.58;
             RectangleF icon = new RectangleF(box.X + (float)((box.Width - side) / 2),
                 box.Y + (float)((box.Height - side) / 2), (float)side, (float)side);
-            DrawMicGlyph(g, icon, s, MicInk, 255);
+            DrawMicGlyph(g, icon, s, M3Theme.MicOnContainer, 255);
         }
 
-        /// <summary>
-        /// Minimalist microphone: round head, cradle arc, stem and base.
-        /// Stroked rather than filled, matching the reference icon.
-        /// </summary>
         private void DrawMicGlyph(Graphics g, RectangleF box, double s, Color ink, int alpha)
         {
             float cx = box.X + box.Width / 2f;
             float top = box.Y;
             float h = box.Height;
             float headW = h * 0.36f;
-            float headH = h * 0.60f;
+            float headH = h * 0.58f;
             Color c = Color.FromArgb(alpha, ink);
 
-            using (Pen p = new Pen(c, Math.Max(1.15f, (float)(h * 0.085))))
+            using (SolidBrush br = new SolidBrush(c))
+                FillRound(g, br, new RectangleF(cx - headW / 2, top, headW, headH), headW / 2);
+
+            using (Pen p = new Pen(c, Math.Max(1.2f, (float)(h * 0.10))))
             {
                 p.StartCap = LineCap.Round;
                 p.EndCap = LineCap.Round;
-                // head (rounded capsule)
-                using (GraphicsPath hp = Round(new RectangleF(cx - headW / 2, top, headW, headH), headW / 2))
-                    g.DrawPath(p, hp);
-                // cradle
-                float cw = h * 0.74f;
+                float cw = h * 0.72f;
                 g.DrawArc(p, cx - cw / 2, top + h * 0.24f, cw, h * 0.52f, 0, 180);
-                // stem + base
-                g.DrawLine(p, cx, top + h * 0.76f, cx, top + h * 0.93f);
-                g.DrawLine(p, cx - h * 0.24f, top + h * 0.93f, cx + h * 0.24f, top + h * 0.93f);
+                g.DrawLine(p, cx, top + h * 0.76f, cx, top + h * 0.94f);
+                g.DrawLine(p, cx - h * 0.24f, top + h * 0.94f, cx + h * 0.24f, top + h * 0.94f);
             }
         }
 
-        /// <summary>Circle rect used for the microphone inside a pill (unused layouts).</summary>
-        private RectangleF MicDotRect(RectangleF pill, double s)
+        private void DrawChargePill(Graphics g, RectangleF pill, double s)
         {
-            double side = pill.Width * 0.82;
-            return new RectangleF(pill.X + (float)((pill.Width - side) / 2),
-                pill.Y + (float)((pill.Height - side) / 2), (float)side, (float)side);
+            string pct = chargeText;
+            Font f = Fonts.Get("Segoe UI Variable Text", 13.0f * (float)s, FontStyle.Bold);
+            SizeF ts = SizeF.Empty;
+            if (pct.Length > 0)
+            {
+                try { ts = g.MeasureString(pct, f); } catch { }
+            }
+
+            double bolt = 16 * s;
+            double gap = 4 * s;
+            double totalW = bolt + (pct.Length > 0 ? gap + ts.Width : 0);
+            double cx = pill.X + (pill.Width - totalW) / 2.0;
+            double cy = pill.Y + pill.Height / 2.0;
+
+            RectangleF box = new RectangleF((float)cx, (float)(cy - bolt / 2), (float)bolt, (float)bolt);
+            DrawBolt(g, box, s, M3Theme.ChargePrimary);
+            if (pct.Length > 0)
+            {
+                using (SolidBrush ink = new SolidBrush(M3Theme.ChargeOnContainer))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    g.DrawString(pct, f, ink,
+                        new RectangleF((float)(cx + bolt + gap), pill.Y, (float)(ts.Width + 6), pill.Height), sf);
+                }
+            }
         }
 
-        /// <summary>
-        /// Live activity capsule: a progress ring, the digits, and up to two control
-        /// glyphs on the right. The ring fills in the activity's accent colour.
-        /// </summary>
+        private void DrawChargeIslandShape(Graphics g, RectangleF box, double s)
+        {
+            using (GraphicsPath path = Round(box, box.Height / 2f))
+            {
+                using (SolidBrush body = new SolidBrush(M3Theme.ChargeContainer))
+                    g.FillPath(body, path);
+                using (Pen rim = new Pen(M3Theme.ChargeRim, Math.Max(1f, (float)(1.4 * s))))
+                    g.DrawPath(rim, path);
+            }
+            DrawBolt(g, new RectangleF(box.X + box.Width * 0.24f, box.Y + box.Height * 0.20f,
+                box.Width * 0.52f, box.Height * 0.60f), s, M3Theme.ChargeOnContainer);
+        }
+
+        private void DrawBolt(Graphics g, RectangleF box, double s, Color color)
+        {
+            float x = box.X, y = box.Y, w = box.Width, h = box.Height;
+            PointF[] pts = new PointF[]
+            {
+                new PointF(x + w * 0.58f, y + h * 0.00f),
+                new PointF(x + w * 0.20f, y + h * 0.55f),
+                new PointF(x + w * 0.47f, y + h * 0.55f),
+                new PointF(x + w * 0.38f, y + h * 1.00f),
+                new PointF(x + w * 0.80f, y + h * 0.43f),
+                new PointF(x + w * 0.52f, y + h * 0.43f)
+            };
+            using (SolidBrush fill = new SolidBrush(color))
+                g.FillPolygon(fill, pts);
+        }
+
+        // ----------------------------------------------------- live activities
         private void DrawActivity(Graphics g, RectangleF pill, double s, Activity a)
         {
             if (a == null) return;
 
-            // simple one-line states: a short word, nothing else
             if (a.Kind == ActivityKind.Language || a.Kind == ActivityKind.Radio)
             {
                 DrawSimpleWord(g, pill, s, a);
                 return;
             }
-            // a freshly opened app: one big icon, nothing else
             if (a.Kind == ActivityKind.AppLaunch)
             {
                 DrawAppLaunch(g, pill, s, a);
                 return;
             }
-            // a download in progress: name above, thin bar below
             if (a.Kind == ActivityKind.Download && !a.Finished)
             {
                 DrawDownloadBar(g, pill, s, a);
                 return;
             }
 
-            bool card = a.Kind == ActivityKind.Device || a.Kind == ActivityKind.Notification || a.Finished;
-
-            // ---- compact: a running stopwatch/timer shows just its glyph
-            if (!card)
+            if (!IsCardActivity(a))
             {
                 DrawCompactGlyph(g, pill, s, a);
                 return;
             }
 
-            // ---- card: big icon centred, text under it, transport in the corner
-            double pad = 10 * s;
+            // ---- Material You Activity Card ----
+            double pad = 12 * s;
             double w = pill.Width, h = pill.Height;
             Color accent = ActivityAccent(a);
+            Color container = ActivityContainer(a);
 
-            // icon in the upper middle
-            double iconD = Math.Min(w * 0.24, h * 0.34);
-            RectangleF icon = new RectangleF(pill.X + (float)((w - iconD) / 2), pill.Y + (float)(h * 0.13),
-                (float)iconD, (float)iconD);
+            // Top tonal squircle icon badge
+            double badgeD = Math.Min(w * 0.16, h * 0.34);
+            RectangleF iconBg = new RectangleF(pill.X + (float)((w - badgeD) / 2), pill.Y + (float)(11 * s),
+                (float)badgeD, (float)badgeD);
 
-            bool blink = a.Finished;
-            int alpha = 255;
-            if (blink) alpha = 130 + (int)(Math.Abs(Math.Sin(digitsT * 3.2)) * 125);
+            bool blink = a.Finished && (a.Kind == ActivityKind.Alarm || a.Kind == ActivityKind.Timer);
+            int alpha = blink ? (150 + (int)(Math.Abs(Math.Sin(digitsT * 3.4)) * 105)) : 255;
 
-            switch (a.Kind)
+            if (a.Kind == ActivityKind.Download)
             {
-                case ActivityKind.Device: DrawDeviceIcon(g, icon, s, accent, a.Label); break;
-                case ActivityKind.Alarm: DrawBellGlyph(g, icon, s, Color.FromArgb(alpha, accent)); break;
-                case ActivityKind.Timer: DrawRing(g, icon, 1.0, s, Color.FromArgb(alpha, accent)); break;
-                case ActivityKind.Download: DrawGreenTick(g, icon, s); break;
-                default: DrawInfoGlyph(g, icon, s, accent); break;
+                DrawGreenTick(g, iconBg, s);
+            }
+            else
+            {
+                using (SolidBrush bg = new SolidBrush(M3Theme.WithAlpha(container, alpha)))
+                    FillRound(g, bg, iconBg, (float)(badgeD * 0.36));
+
+                double inset = badgeD * 0.22;
+                RectangleF icon = new RectangleF((float)(iconBg.X + inset), (float)(iconBg.Y + inset),
+                    (float)(badgeD - inset * 2), (float)(badgeD - inset * 2));
+                switch (a.Kind)
+                {
+                    case ActivityKind.Device: DrawDeviceIcon(g, icon, s, accent, a.Label); break;
+                    case ActivityKind.Alarm: DrawBellGlyph(g, icon, s, M3Theme.WithAlpha(accent, alpha)); break;
+                    case ActivityKind.Timer: DrawRing(g, icon, 1.0, s, M3Theme.WithAlpha(accent, alpha)); break;
+                    default: DrawInfoGlyph(g, icon, s, accent); break;
+                }
             }
 
-            // headline
+            // Headline & subtitle
             string head = a.Kind == ActivityKind.Timer && a.Finished ? "Time is up"
                         : a.Kind == ActivityKind.Alarm ? "Alarm"
                         : a.Kind == ActivityKind.Download ? "Downloaded"
                         : a.Label;
             string sub = a.Detail;
             if (a.Kind == ActivityKind.Timer && a.Finished)
-                sub = a.Label + "  " + Clock.Format(a.Duration);
+                sub = a.Label + " · " + Clock.Format(a.Duration);
+            else if (a.Kind == ActivityKind.Download && a.Finished)
+                sub = a.Label;
             else if (a.Kind == ActivityKind.Alarm && a.Finished)
-                sub = string.Format("{0}:{1:00}", (int)a.Duration.TotalHours, a.Duration.Minutes);
+                sub = !string.IsNullOrEmpty(a.Detail)
+                    ? a.Detail
+                    : string.Format("{0:00}:{1:00}", (int)a.Duration.TotalHours % 24, a.Duration.Minutes);
 
-            Font fHead = Fonts.Get("Segoe UI Variable Display", 16.5f * (float)s, FontStyle.Bold);
-            Font fSub = Fonts.Get("Segoe UI Variable Text", 9.8f * (float)s, FontStyle.Regular);
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(blink ? alpha : 255, blink ? accent : Color.FromArgb(255, 255, 255))))
-            using (SolidBrush dim = new SolidBrush(Color.FromArgb(170, 255, 255, 255)))
+            Font fHead = Fonts.Get("Segoe UI Variable Display", 15.0f * (float)s, FontStyle.Bold);
+            Font fSub = Fonts.Get("Segoe UI Variable Text", 10.2f * (float)s, FontStyle.Regular);
+            Color headCol = blink ? M3Theme.WithAlpha(accent, alpha) : pal.OnSurface;
+
+            using (SolidBrush ink = new SolidBrush(headCol))
+            using (SolidBrush dim = new SolidBrush(pal.OnSurfaceVariant))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 sf.Trimming = StringTrimming.EllipsisCharacter;
-                float headY = (float)(pill.Y + h * 0.44);
+                float headY = iconBg.Bottom + (float)(4 * s);
                 g.DrawString(head, fHead, ink,
-                    new RectangleF(pill.X + (float)pad, headY, (float)(w - pad * 2), (float)(h * 0.26)), sf);
+                    new RectangleF(pill.X + (float)(pad * 2.2), headY, (float)(w - pad * 4.4), (float)(22 * s)), sf);
                 if (!string.IsNullOrEmpty(sub))
                     g.DrawString(sub, fSub, dim,
-                        new RectangleF(pill.X + (float)pad, (float)(headY + h * 0.25), (float)(w - pad * 2), (float)(h * 0.16)), sf);
+                        new RectangleF(pill.X + (float)(pad * 2.8), headY + (float)(20 * s), (float)(w - pad * 5.6), (float)(16 * s)), sf);
             }
 
-            // ---- bottom row: transport badge in the corner, controls on the right
-            double badgeD = 17 * s;
-            RectangleF badge = new RectangleF(pill.X + (float)pad, pill.Bottom - (float)pad - (float)badgeD,
-                (float)badgeD, (float)badgeD);
+            // Bottom-left device transport chip + battery
             if (a.Kind == ActivityKind.Device)
             {
+                double chipH = 22 * s;
+                double chipY = pill.Bottom - pad - chipH;
+                RectangleF badge = new RectangleF((float)(pill.X + pad), (float)chipY, (float)chipH, (float)chipH);
                 DrawTransportBadge(g, badge, s, CardTransport(a));
-                // battery text next to the badge
                 if (a.Duration.TotalSeconds >= 0 && a.Duration.TotalSeconds <= 100)
                 {
-                    Font fB = Fonts.Get("Segoe UI Variable Text", 10.2f * (float)s, FontStyle.Bold);
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(220, 255, 255, 255)))
+                    Font fB = Fonts.Get("Segoe UI Variable Text", 10.0f * (float)s, FontStyle.Bold);
+                    using (SolidBrush b = new SolidBrush(M3Theme.ChargePrimary))
                     using (StringFormat sf = new StringFormat())
                     {
                         sf.LineAlignment = StringAlignment.Center;
                         sf.Alignment = StringAlignment.Near;
-                        g.DrawString((int)a.Duration.TotalSeconds + "%" + (a.Running ? " charging" : ""), fB, b,
-                            new RectangleF(badge.Right + (float)(6 * s), badge.Y - (float)(4 * s),
-                                (float)(w * 0.5), (float)(badgeD + 8 * s)), sf);
+                        g.DrawString((int)a.Duration.TotalSeconds + "%" + (a.Running ? " ⚡" : ""), fB, b,
+                            new RectangleF(badge.Right + (float)(6 * s), (float)chipY, (float)(w * 0.45), (float)chipH), sf);
                     }
                 }
             }
 
-            // controls: one glyph per bottom corner, so they never overlap the headline
+            // Bottom M3 filled tonal circular action buttons
             DrawCardButtons(g, pill, s, a, accent);
         }
 
-        /// <summary>Control glyphs for a card: one per bottom corner.</summary>
         private void DrawCardButtons(Graphics g, RectangleF pill, double s, Activity a, Color accent)
         {
-            double pad = 12 * s;
-            double d = 20 * s;
-            double cy = pill.Bottom - pad - d / 2;
+            RectangleF left, right;
+            CardButtonRects(pill, s, a, out left, out right);
 
-            RectangleF right = new RectangleF((float)(pill.Right - pad - d), (float)(cy - d / 2), (float)d, (float)d);
-            RectangleF left = new RectangleF((float)(pill.X + pad), (float)(cy - d / 2), (float)d, (float)d);
+            if (!right.IsEmpty)
+            {
+                Color bgCol = (a.Kind == ActivityKind.Alarm || (a.Kind == ActivityKind.Timer && a.Finished))
+                    ? M3Theme.AlarmContainer : pal.SecondaryContainer;
+                Color fgCol = (a.Kind == ActivityKind.Alarm || (a.Kind == ActivityKind.Timer && a.Finished))
+                    ? M3Theme.AlarmOnContainer : pal.OnSecondaryContainer;
+                using (SolidBrush bg = new SolidBrush(bgCol)) g.FillEllipse(bg, right);
+                DrawCross(g, right, s, fgCol);
+            }
 
-            if (a.Kind == ActivityKind.Device || a.Kind == ActivityKind.Notification
-                || a.Kind == ActivityKind.Download)
+            if (!left.IsEmpty)
             {
-                DrawCross(g, right, s, Color.FromArgb(205, 255, 255, 255));
-                return;
+                using (SolidBrush bg = new SolidBrush(pal.PrimaryContainer)) g.FillEllipse(bg, left);
+                if (a.Kind == ActivityKind.Alarm)
+                    DrawGlyphPlus(g, left, s, pal.OnPrimaryContainer);
+                else
+                    DrawGlyphReset(g, left, s, pal.OnPrimaryContainer);
             }
-            if (a.Kind == ActivityKind.Alarm)
-            {
-                DrawGlyphPlus(g, left, s, Color.FromArgb(240, 255, 255, 255));
-                DrawCross(g, right, s, Color.FromArgb(240, 255, 255, 255));
-                return;
-            }
-            // finished timer: reset on the left, stop on the right
-            DrawGlyphReset(g, left, s, Color.FromArgb(240, 255, 255, 255));
-            DrawCross(g, right, s, Color.FromArgb(240, 255, 255, 255));
         }
 
-        /// <summary>
-        /// One-line states: the keyboard layout code or a Bluetooth / Wi-Fi toggle.
-        /// Nothing else is drawn.
-        /// </summary>
         private void DrawSimpleWord(Graphics g, RectangleF pill, double s, Activity a)
         {
             bool radio = a.Kind == ActivityKind.Radio;
@@ -1831,47 +2480,51 @@ namespace DynamicIsland
 
             if (!radio)
             {
-                // keyboard layout: just the code, e.g. "rus"
-                Font f = Fonts.Get("Segoe UI Variable Text", 15f * (float)s, FontStyle.Bold);
-                using (SolidBrush ink = new SolidBrush(Color.FromArgb(255, 240, 240, 245)))
+                // Language layout pill: uppercase M3 tonal label
+                Font f = Fonts.Get("Segoe UI Variable Text", 13.0f * (float)s, FontStyle.Bold);
+                using (SolidBrush ink = new SolidBrush(pal.OnPrimaryContainer))
                 using (StringFormat sf = new StringFormat())
                 {
                     sf.Alignment = StringAlignment.Center;
                     sf.LineAlignment = StringAlignment.Center;
                     sf.FormatFlags = StringFormatFlags.NoWrap;
-                    g.DrawString(word, f, ink, pill, sf);
+                    g.DrawString(word.ToUpperInvariant(), f, ink, pill, sf);
                 }
                 return;
             }
 
-            // radio toggle: the mark on the left, the name after it
-            Color accent = a.Running
-                ? Color.FromArgb(255, 130, 200, 255)
-                : Color.FromArgb(200, 150, 150, 160);
+            // Radio toggle: tonal icon circle on left + label
+            Color chipBg = a.Running ? M3Theme.RadioContainer : pal.SurfaceHighest;
+            Color accent = a.Running ? M3Theme.RadioPrimary : pal.OnSurfaceVariant;
 
-            double d = Math.Min(pill.Height * 0.56, 22 * s);
-            RectangleF ico = new RectangleF((float)(pill.X + 9 * s),
+            double d = Math.Min(pill.Height * 0.68, 24 * s);
+            RectangleF chip = new RectangleF((float)(pill.X + 7 * s),
                 (float)(pill.Y + (pill.Height - d) / 2), (float)d, (float)d);
-            DrawRadioGlyph(g, ico, s, accent, word);
+            using (SolidBrush bg = new SolidBrush(chipBg)) g.FillEllipse(bg, chip);
 
-            Font fr = Fonts.Get("Segoe UI Variable Text", 12f * (float)s, FontStyle.Bold);
-            using (SolidBrush ink = new SolidBrush(accent))
+            double inset = d * 0.22;
+            RectangleF ico = new RectangleF((float)(chip.X + inset), (float)(chip.Y + inset),
+                (float)(d - inset * 2), (float)(d - inset * 2));
+            DrawRadioGlyph(g, ico, s, accent, word);
+            if (!a.Running) DrawStrike(g, ico, s, M3Theme.AlarmPrimary);
+
+            Font fr = Fonts.Get("Segoe UI Variable Text", 11.5f * (float)s, FontStyle.Bold);
+            using (SolidBrush ink = new SolidBrush(a.Running ? pal.OnSurface : pal.OnSurfaceVariant))
             using (StringFormat sf = new StringFormat())
             {
                 sf.LineAlignment = StringAlignment.Center;
                 sf.Alignment = StringAlignment.Near;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
-                sf.Trimming = StringTrimming.None;
-                double tx = ico.Right + 7 * s;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                double tx = chip.Right + 7 * s;
                 g.DrawString(word, fr, ink,
-                    new RectangleF((float)tx, pill.Y, (float)(pill.Right - tx - 6 * s), pill.Height), sf);
+                    new RectangleF((float)tx, pill.Y, (float)Math.Max(0, pill.Right - tx - 8 * s), pill.Height), sf);
             }
-            if (!a.Running) DrawStrike(g, ico, s, accent);
         }
-        /// <summary>A newly opened application: one big icon, centred, nothing else.</summary>
+
         private void DrawAppLaunch(Graphics g, RectangleF pill, double s, Activity a)
         {
-            double d = Math.Min(pill.Width * 0.52, pill.Height * 0.62);
+            double d = Math.Min(pill.Width * 0.56, pill.Height * 0.62);
             RectangleF box = new RectangleF(pill.X + (float)((pill.Width - d) / 2),
                 pill.Y + (float)((pill.Height - d) / 2), (float)d, (float)d);
 
@@ -1880,6 +2533,7 @@ namespace DynamicIsland
                 try
                 {
                     GraphicsState st = g.Save();
+                    using (GraphicsPath clip = Round(box, (float)(d * 0.24))) g.SetClip(clip);
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.DrawImage(a.Icon, box);
                     g.Restore(st);
@@ -1887,21 +2541,22 @@ namespace DynamicIsland
                 }
                 catch { }
             }
-            // no icon available: a rounded monogram in a tinted square
+
+            // M3 tonal squircle monogram
             int hash = 0;
             string key = a.Label ?? "";
             for (int i = 0; i < key.Length; i++) hash = (hash * 31 + key[i]) & 0x7fffffff;
-            Color c1 = ColorFromHash(hash);
-            using (GraphicsPath p = Round(box, (float)(d * 0.24)))
+            M3Palette appPal = M3Theme.FromSeed(ColorFromHash(hash));
+            using (GraphicsPath p = Round(box, (float)(d * 0.28)))
             {
-                using (LinearGradientBrush lg = new LinearGradientBrush(box, c1, Color.FromArgb(255, 30, 30, 38), 60f))
-                    g.FillPath(lg, p);
-                using (Pen pen = new Pen(Color.FromArgb(70, 255, 255, 255), (float)(1 * s)))
+                using (SolidBrush br = new SolidBrush(appPal.PrimaryContainer))
+                    g.FillPath(br, p);
+                using (Pen pen = new Pen(M3Theme.WithAlpha(appPal.Primary, 120), (float)(1.2 * s)))
                     g.DrawPath(pen, p);
             }
             string letter = key.Length > 0 ? key.Substring(0, 1).ToUpperInvariant() : "?";
-            Font f = Fonts.Get("Segoe UI Variable Display", (float)(d * 0.52), FontStyle.Bold);
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(240, 255, 255, 255)))
+            Font f = Fonts.Get("Segoe UI Variable Display", (float)(d * 0.50), FontStyle.Bold);
+            using (SolidBrush ink = new SolidBrush(appPal.OnPrimaryContainer))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
@@ -1910,98 +2565,90 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>Download in progress: the file name above, a thin bar below.</summary>
         private void DrawDownloadBar(Graphics g, RectangleF pill, double s, Activity a)
         {
-            double pad = 12 * s;
+            double pad = 13 * s;
             double cy = pill.Y + pill.Height / 2.0;
             bool known = a.Progress01 >= 0;
 
-            // name on top
-            Font f = Fonts.Get("Segoe UI Variable Text", 10.6f * (float)s, FontStyle.Bold);
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(240, 255, 255, 255)))
+            Font f = Fonts.Get("Segoe UI Variable Text", 10.5f * (float)s, FontStyle.Bold);
+            using (SolidBrush ink = new SolidBrush(pal.OnSurface))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Near;
                 sf.LineAlignment = StringAlignment.Center;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 sf.Trimming = StringTrimming.EllipsisCharacter;
-                double right = pill.Right - pad - (known ? 44 * s : 0);
+                double right = pill.Right - pad - (known ? 40 * s : 0);
                 g.DrawString(a.Label, f, ink,
                     new RectangleF((float)(pill.X + pad), (float)(pill.Y - 5 * s),
-                        (float)(right - pill.X - pad), pill.Height), sf);
+                        (float)Math.Max(0, right - pill.X - pad), pill.Height), sf);
             }
 
-            // percentage on the right when the total is known
             if (known)
             {
-                Font fp = Fonts.Get("Segoe UI Variable Text", 10.6f * (float)s, FontStyle.Bold);
-                using (SolidBrush ink = new SolidBrush(Color.FromArgb(210, 255, 255, 255)))
+                Font fp = Fonts.Get("Segoe UI Variable Text", 10.2f * (float)s, FontStyle.Bold);
+                using (SolidBrush ink = new SolidBrush(M3Theme.DownloadPrimary))
                 using (StringFormat sf = new StringFormat())
                 {
                     sf.Alignment = StringAlignment.Far;
                     sf.LineAlignment = StringAlignment.Center;
                     g.DrawString(Math.Round(a.Progress01 * 100) + "%", fp, ink,
-                        new RectangleF((float)(pill.Right - pad - 42 * s), (float)(pill.Y - 5 * s),
-                            (float)(42 * s), pill.Height), sf);
+                        new RectangleF((float)(pill.Right - pad - 40 * s), (float)(pill.Y - 5 * s),
+                            (float)(40 * s), pill.Height), sf);
                 }
             }
 
-            // the bar
-            float h = (float)(3.4 * s);
-            RectangleF track = new RectangleF((float)(pill.X + pad), (float)(cy + 6 * s),
+            // M3 rounded linear progress indicator
+            float h = (float)(4.5 * s);
+            RectangleF track = new RectangleF((float)(pill.X + pad), (float)(cy + 6.5 * s),
                 (float)(pill.Width - pad * 2), h);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(60, 255, 255, 255)))
+            using (SolidBrush b = new SolidBrush(pal.SurfaceHighest))
                 FillRound(g, b, track, h / 2);
 
-            Color accent = Color.FromArgb(255, 130, 200, 255);
             if (known)
             {
-                using (SolidBrush b = new SolidBrush(accent))
+                using (SolidBrush b = new SolidBrush(M3Theme.DownloadPrimary))
                     FillRound(g, b, new RectangleF(track.X, track.Y,
                         (float)Math.Max(h, track.Width * Anim.Clamp01(a.Progress01)), h), h / 2);
             }
             else
             {
-                // total unknown: a moving indeterminate segment instead of a fake percentage
                 double t = since.Elapsed.TotalSeconds;
-                double seg = track.Width * 0.28;
-                double pos = (t * 0.45 % 1.0) * (track.Width + seg) - seg;
+                double seg = track.Width * 0.30;
+                double pos = (t * 0.55 % 1.0) * (track.Width + seg) - seg;
                 float x0 = (float)Math.Max(track.X, track.X + pos);
                 float x1 = (float)Math.Min(track.Right, track.X + pos + seg);
                 if (x1 > x0)
                 {
-                    using (SolidBrush b = new SolidBrush(accent))
+                    using (SolidBrush b = new SolidBrush(M3Theme.DownloadPrimary))
                         FillRound(g, b, new RectangleF(x0, track.Y, x1 - x0, h), h / 2);
                 }
             }
         }
 
-        /// <summary>Green tick inside a filled green circle - the download finished.</summary>
         private void DrawGreenTick(Graphics g, RectangleF box, double s)
         {
-            Color green = Color.FromArgb(255, 52, 199, 89);
-            using (SolidBrush b = new SolidBrush(green))
-                g.FillEllipse(b, box);
-            using (SolidBrush glow = new SolidBrush(Color.FromArgb(60, 52, 199, 89)))
-                g.FillEllipse(glow, box.X - box.Width * 0.12f, box.Y - box.Height * 0.12f,
-                    box.Width * 1.24f, box.Height * 1.24f);
+            using (SolidBrush b = new SolidBrush(M3Theme.ChargeContainer))
+                FillRound(g, b, box, box.Width * 0.36f);
+            using (Pen rim = new Pen(M3Theme.ChargeRim, Math.Max(1.1f, (float)(1.3 * s))))
+            using (GraphicsPath p = Round(box, box.Width * 0.36f))
+                g.DrawPath(rim, p);
 
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            using (Pen p = new Pen(Color.FromArgb(255, 255, 255, 255), Math.Max(1.6f, (float)(2.6 * s))))
+            using (Pen p = new Pen(M3Theme.ChargePrimary, Math.Max(1.7f, (float)(2.4 * s))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
                 p.LineJoin = LineJoin.Round;
                 g.DrawLines(p, new PointF[]
                 {
                     new PointF(cx - box.Width * 0.22f, cy + box.Height * 0.02f),
-                    new PointF(cx - box.Width * 0.06f, cy + box.Height * 0.18f),
+                    new PointF(cx - box.Width * 0.05f, cy + box.Height * 0.18f),
                     new PointF(cx + box.Width * 0.24f, cy - box.Height * 0.17f)
                 });
             }
         }
 
-        /// <summary>Bluetooth or Wi-Fi mark for the toggle notice.</summary>
         private void DrawRadioGlyph(Graphics g, RectangleF box, double s, Color c, string what)
         {
             bool wifi = what != null && what.IndexOf("wi", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -2028,96 +2675,32 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>Small globe used for the keyboard-layout notice.</summary>
-        private void DrawGlobeGlyph(Graphics g, RectangleF box, double s, Color c)
-        {
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float u = box.Width / 16f;
-            using (Pen p = new Pen(c, Math.Max(1.1f, (float)(1.5 * s))))
-            {
-                g.DrawEllipse(p, cx - 6 * u, cy - 6 * u, 12 * u, 12 * u);
-                g.DrawEllipse(p, cx - 2.6f * u, cy - 6 * u, 5.2f * u, 12 * u);
-                g.DrawLine(p, cx - 6 * u, cy, cx + 6 * u, cy);
-            }
-        }
-
-        /// <summary>Diagonal strike showing a radio was switched off.</summary>
         private void DrawStrike(Graphics g, RectangleF box, double s, Color c)
         {
-            using (Pen p = new Pen(Color.FromArgb(230, 255, 99, 99), Math.Max(1.4f, (float)(1.9 * s))))
+            using (Pen p = new Pen(c, Math.Max(1.4f, (float)(1.9 * s))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
                 g.DrawLine(p, box.Left, box.Bottom, box.Right, box.Top);
             }
         }
-        /// <summary>Which transport carried the device: "bluetooth", "usb" or "other".</summary>
+
+        /// <summary>Which transport carried the device: inspects explicit SubKind first, then Label.</summary>
         private static string CardTransport(Activity a)
         {
-            string k = a.Label == null ? "" : a.Label.ToLowerInvariant();
-            if (k.IndexOf("bluetooth") >= 0 || k.IndexOf("bt ") >= 0) return "bluetooth";
+            string k = ((a.SubKind ?? "") + " " + (a.Label ?? "")).ToLowerInvariant();
+            if (k.IndexOf("bluetooth") >= 0 || k.IndexOf("bt ") >= 0 || k.IndexOf("bth") >= 0) return "bluetooth";
             if (k.IndexOf("usb") >= 0 || k.IndexOf("drive") >= 0 || k.IndexOf("phone") >= 0
                 || k.IndexOf("camera") >= 0 || k.IndexOf("input") >= 0) return "usb";
             if (k.IndexOf("network") >= 0) return "other";
             return "usb";
         }
 
-        /// <summary>
-        /// Charging pill shown ON its own: green bolt and the percentage. Used when nothing
-        /// else is on screen; when something is, the badge moves beside the island instead.
-        /// </summary>
-        private void DrawChargePill(Graphics g, RectangleF pill, double s)
-        {
-            string pct = chargeText;
-            Font f = Fonts.Get("Segoe UI Variable Text", 13.5f * (float)s, FontStyle.Bold);
-            SizeF ts = SizeF.Empty;
-            using (Graphics gr = Graphics.FromHwnd(IntPtr.Zero)) { try { ts = g.MeasureString(pct, f); } catch { } }
-
-            double bolt = 17 * s;
-            double gap = 5 * s;
-            double pad = 12 * s;
-            double totalW = bolt + (pct.Length > 0 ? gap + ts.Width : 0);
-            double cx = pill.X + (pill.Width - totalW) / 2.0;
-            double cy = pill.Y + pill.Height / 2.0;
-
-            RectangleF box = new RectangleF((float)cx, (float)(cy - bolt / 2), (float)bolt, (float)bolt);
-            if (pct.Length > 0)
-            {
-                using (SolidBrush ink = new SolidBrush(Color.FromArgb(255, 90, 220, 130)))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.LineAlignment = StringAlignment.Center;
-                    sf.Alignment = StringAlignment.Near;
-                    g.DrawString(pct, f, ink,
-                        new RectangleF((float)(cx + bolt + gap), pill.Y, (float)(ts.Width + 4), pill.Height), sf);
-                }
-            }
-            DrawBolt(g, box, s);
-        }
-
-        /// <summary>The detached charge badge: a small island on the right with the green bolt.</summary>
-        private void DrawChargeIslandShape(Graphics g, RectangleF box, double s)
-        {
-            using (GraphicsPath path = Round(box, (float)(box.Height / 2)))
-            {
-                using (SolidBrush body = new SolidBrush(Color.FromArgb(255, 6, 8, 6)))
-                    g.FillPath(body, path);
-                using (Pen rim = new Pen(Color.FromArgb(200, 40, 170, 80), Math.Max(1f, (float)(1.6 * s))))
-                    g.DrawPath(rim, path);
-            }
-            DrawBolt(g, new RectangleF(box.X + box.Width * 0.22f, box.Y + box.Height * 0.17f,
-                box.Width * 0.56f, box.Height * 0.66f), s);
-        }
-
-        /// <summary>
-        /// The status colours to show as strips along the top edge. Several at once are
-        /// drawn side by side, so the island reads as "part green, part orange".
-        /// </summary>
         private List<Color> BandColors()
         {
             List<Color> list = new List<Color>();
             if (charging) list.Add(BandCharge);
             if (dotShown) list.Add(BandMic);
-            if (media.HasTrack && media.Playing) list.Add(BandMusic);
+            if (media.HasTrack && media.Playing) list.Add(pal.Primary);
 
             Activity a = shown;
             if (a != null)
@@ -2139,23 +2722,16 @@ namespace DynamicIsland
             return list;
         }
 
-        /// <summary>
-        /// Paints the colour strip. Clipped to the capsule so it follows the rounded shape,
-        /// with a soft falloff downward so it reads as a glow rather than a hard edge.
-        /// </summary>
         private void DrawBands(Graphics g, RectangleF pill, double s, List<Color> colors)
         {
             if (colors == null || colors.Count == 0) return;
 
-            // Proportional to the capsule, not a fixed number of pixels: the band has to
-            // look right on a 37 dp pill AND on the 15 dp flat one. Kept deliberately thin
-            // so it reads as an edge light rather than as a fill.
-            float h = (float)Math.Max(1.2 * s, Math.Min(BandH * s * 0.38, pill.Height * 0.15));
-            float falloff = h * 0.8f;
+            float h = (float)Math.Max(1.5 * s, Math.Min(BandH * s * 0.55, pill.Height * 0.24));
+            float falloff = h * 0.9f;
             float bandW = pill.Width / colors.Count;
 
             GraphicsState st = g.Save();
-            using (GraphicsPath clip = Round(pill, (float)Math.Min(pill.Height / 2.0, 26 * s)))
+            using (GraphicsPath clip = Round(pill, (float)Math.Min(pill.Height / 2.0, 28 * s)))
                 g.SetClip(clip);
 
             for (int i = 0; i < colors.Count; i++)
@@ -2171,25 +2747,7 @@ namespace DynamicIsland
             }
             g.Restore(st);
         }
-        /// <summary>Green lightning bolt.</summary>
-        private void DrawBolt(Graphics g, RectangleF box, double s)
-        {
-            float x = box.X, y = box.Y, w = box.Width, h = box.Height;
-            PointF[] pts = new PointF[]
-            {
-                new PointF(x + w * 0.58f, y + h * 0.00f),
-                new PointF(x + w * 0.22f, y + h * 0.56f),
-                new PointF(x + w * 0.47f, y + h * 0.56f),
-                new PointF(x + w * 0.38f, y + h * 1.00f),
-                new PointF(x + w * 0.79f, y + h * 0.42f),
-                new PointF(x + w * 0.52f, y + h * 0.42f)
-            };
-            using (SolidBrush fill = new SolidBrush(Color.FromArgb(255, 60, 210, 110)))
-                g.FillPolygon(fill, pts);
-            using (Pen edge = new Pen(Color.FromArgb(120, 210, 255, 220), Math.Max(0.8f, (float)(0.9 * s))))
-                g.DrawPolygon(edge, pts);
-        }
-        /// <summary>Small capsule with just the glyph, used while a stopwatch/timer runs.</summary>
+
         private void DrawCompactGlyph(Graphics g, RectangleF pill, double s, Activity a)
         {
             double pad = 10 * s;
@@ -2203,31 +2761,27 @@ namespace DynamicIsland
             else DrawStopwatchGlyph(g, icon, s, accent);
         }
 
-        /// <summary>Stopwatch outline: a dial with a crown and one hand.</summary>
         private void DrawStopwatchGlyph(Graphics g, RectangleF box, double s, Color c)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
             float u = box.Width / 16f;
-            using (Pen p = new Pen(c, Math.Max(1.2f, (float)(1.7 * s))))
+            using (Pen p = new Pen(c, Math.Max(1.2f, (float)(1.8 * s))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
                 g.DrawEllipse(p, cx - 5.4f * u, cy - 4.4f * u, 10.8f * u, 10.8f * u);
-                g.DrawLine(p, cx, cy - 4.4f * u, cx, cy - 7.6f * u);          // crown stem
+                g.DrawLine(p, cx, cy - 4.4f * u, cx, cy - 7.6f * u);
                 g.DrawLine(p, cx - 2.2f * u, cy - 7.6f * u, cx + 2.2f * u, cy - 7.6f * u);
-                g.DrawLine(p, cx, cy + 1.0f * u, cx, cy - 2.6f * u);          // hand
+                g.DrawLine(p, cx, cy + 1.0f * u, cx, cy - 2.6f * u);
                 g.DrawLine(p, cx, cy + 1.0f * u, cx + 2.6f * u, cy + 2.4f * u);
             }
         }
 
-        /// <summary>USB or Bluetooth mark, drawn small in the card's corner.</summary>
         private void DrawTransportBadge(Graphics g, RectangleF box, double s, string transport)
         {
-            Color c = transport == "bluetooth"
-                ? Color.FromArgb(235, 140, 190, 255)
-                : Color.FromArgb(235, 200, 200, 210);
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(38, 255, 255, 255)))
-            using (GraphicsPath p = Round(box, (float)(box.Height * 0.3)))
-                g.FillPath(bg, p);
+            Color bgCol = transport == "bluetooth" ? M3Theme.RadioContainer : pal.SecondaryContainer;
+            Color c = transport == "bluetooth" ? M3Theme.RadioPrimary : pal.OnSecondaryContainer;
+            using (SolidBrush bg = new SolidBrush(bgCol))
+                FillRound(g, bg, box, (float)(box.Height * 0.36));
 
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
             float u = box.Width / 16f;
@@ -2236,36 +2790,35 @@ namespace DynamicIsland
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
                 if (transport == "bluetooth")
                 {
-                    g.DrawLine(p, cx, cy - 5.6f * u, cx, cy + 5.6f * u);
-                    g.DrawLine(p, cx, cy - 5.6f * u, cx + 3.6f * u, cy - 2.4f * u);
-                    g.DrawLine(p, cx + 3.6f * u, cy - 2.4f * u, cx - 3.2f * u, cy + 2.4f * u);
-                    g.DrawLine(p, cx, cy + 5.6f * u, cx + 3.6f * u, cy + 2.4f * u);
-                    g.DrawLine(p, cx + 3.6f * u, cy + 2.4f * u, cx - 3.2f * u, cy - 2.4f * u);
+                    g.DrawLine(p, cx, cy - 5.2f * u, cx, cy + 5.2f * u);
+                    g.DrawLine(p, cx, cy - 5.2f * u, cx + 3.4f * u, cy - 2.2f * u);
+                    g.DrawLine(p, cx + 3.4f * u, cy - 2.2f * u, cx - 3.0f * u, cy + 2.2f * u);
+                    g.DrawLine(p, cx, cy + 5.2f * u, cx + 3.4f * u, cy + 2.2f * u);
+                    g.DrawLine(p, cx + 3.4f * u, cy + 2.2f * u, cx - 3.0f * u, cy - 2.2f * u);
                 }
                 else
                 {
-                    g.DrawLine(p, cx, cy + 5.6f * u, cx, cy - 5.0f * u);
+                    g.DrawLine(p, cx, cy + 5.2f * u, cx, cy - 4.8f * u);
                     using (SolidBrush br = new SolidBrush(c))
                     {
-                        g.FillEllipse(br, cx - 1.7f * u, cy + 4.4f * u, 3.4f * u, 3.4f * u);
+                        g.FillEllipse(br, cx - 1.6f * u, cy + 4.0f * u, 3.2f * u, 3.2f * u);
                         using (GraphicsPath a = new GraphicsPath())
                         {
                             a.AddPolygon(new PointF[]
                             {
-                                new PointF(cx, cy - 6.8f * u),
-                                new PointF(cx - 2.2f * u, cy - 3.6f * u),
-                                new PointF(cx + 2.2f * u, cy - 3.6f * u)
+                                new PointF(cx, cy - 6.4f * u),
+                                new PointF(cx - 2.1f * u, cy - 3.4f * u),
+                                new PointF(cx + 2.1f * u, cy - 3.4f * u)
                             });
                             g.FillPath(br, a);
                         }
                     }
-                    g.DrawLine(p, cx, cy - 0.8f * u, cx - 3.6f * u, cy - 3.2f * u);
-                    g.DrawLine(p, cx, cy + 1.2f * u, cx + 3.6f * u, cy - 1.2f * u);
+                    g.DrawLine(p, cx, cy - 0.8f * u, cx - 3.4f * u, cy - 3.0f * u);
+                    g.DrawLine(p, cx, cy + 1.0f * u, cx + 3.4f * u, cy - 1.0f * u);
                 }
             }
         }
 
-        /// <summary>Generic information glyph for plain notifications.</summary>
         private void DrawInfoGlyph(Graphics g, RectangleF box, double s, Color c)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
@@ -2275,17 +2828,15 @@ namespace DynamicIsland
             using (SolidBrush br = new SolidBrush(c))
             {
                 g.FillEllipse(br, cx - 1.2f * u, cy - 4.4f * u, 2.4f * u, 2.4f * u);
-                using (GraphicsPath p = Round(new RectangleF(cx - 1.2f * u, cy - 0.9f * u, 2.4f * u, 5.4f * u), 1.1f * u))
-                    g.FillPath(br, p);
+                FillRound(g, br, new RectangleF(cx - 1.2f * u, cy - 0.9f * u, 2.4f * u, 5.4f * u), 1.1f * u);
             }
         }
 
-        /// <summary>Big device icon chosen from the device's name.</summary>
         private void DrawDeviceIcon(Graphics g, RectangleF box, double s, Color accent, string label)
         {
             string k = label == null ? "" : label.ToLowerInvariant();
             if (k.IndexOf("head") >= 0 || k.IndexOf("audio") >= 0 || k.IndexOf("buds") >= 0
-                || k.IndexOf("speaker") >= 0 || k.IndexOf("sound") >= 0)
+                || k.IndexOf("speaker") >= 0 || k.IndexOf("sound") >= 0 || k.IndexOf("jabra") >= 0 || k.IndexOf("wh-") >= 0)
                 DrawHeadphoneGlyph(g, box, s, accent);
             else if (k.IndexOf("gamepad") >= 0 || k.IndexOf("controller") >= 0 || k.IndexOf("xbox") >= 0
                 || k.IndexOf("joy") >= 0 || k.IndexOf("dualsense") >= 0 || k.IndexOf("dualshock") >= 0)
@@ -2293,22 +2844,20 @@ namespace DynamicIsland
             else if (k.IndexOf("phone") >= 0 || k.IndexOf("android") >= 0 || k.IndexOf("iphone") >= 0)
                 DrawPhoneGlyph(g, box, s, accent);
             else
-                DrawUsbStickGlyph(g, box, s, accent);       // default: a flash drive
+                DrawUsbStickGlyph(g, box, s, accent);
         }
 
         private void DrawUsbStickGlyph(Graphics g, RectangleF box, double s, Color c)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
             float u = box.Width / 16f;
-            using (SolidBrush br = new SolidBrush(Color.FromArgb(225, c)))
+            using (SolidBrush br = new SolidBrush(c))
             {
-                using (GraphicsPath p = Round(new RectangleF(cx - 5.2f * u, cy - 2.6f * u, 8.6f * u, 6.6f * u), 1.3f * u))
-                    g.FillPath(br, p);
-                using (GraphicsPath p = Round(new RectangleF(cx + 3.0f * u, cy - 1.1f * u, 4.2f * u, 3.6f * u), 0.7f * u))
-                    g.FillPath(br, p);
+                FillRound(g, br, new RectangleF(cx - 5.2f * u, cy - 2.6f * u, 8.6f * u, 6.6f * u), 1.5f * u);
+                FillRound(g, br, new RectangleF(cx + 3.0f * u, cy - 1.1f * u, 4.2f * u, 3.6f * u), 0.7f * u);
                 g.FillRectangle(br, cx + 6.6f * u, cy - 0.4f * u, 1.4f * u, 2.2f * u);
             }
-            using (SolidBrush dark = new SolidBrush(Color.FromArgb(150, 12, 12, 16)))
+            using (SolidBrush dark = new SolidBrush(pal.SurfaceContainer))
                 g.FillRectangle(dark, cx - 3.6f * u, cy - 1.2f * u, 5.0f * u, 3.8f * u);
         }
 
@@ -2323,10 +2872,8 @@ namespace DynamicIsland
             }
             using (SolidBrush br = new SolidBrush(c))
             {
-                using (GraphicsPath p = Round(new RectangleF(cx - 7.6f * u, cy - 0.6f * u, 3.6f * u, 6.4f * u), 1.6f * u))
-                    g.FillPath(br, p);
-                using (GraphicsPath p = Round(new RectangleF(cx + 4.0f * u, cy - 0.6f * u, 3.6f * u, 6.4f * u), 1.6f * u))
-                    g.FillPath(br, p);
+                FillRound(g, br, new RectangleF(cx - 7.6f * u, cy - 0.6f * u, 3.6f * u, 6.4f * u), 1.6f * u);
+                FillRound(g, br, new RectangleF(cx + 4.0f * u, cy - 0.6f * u, 3.6f * u, 6.4f * u), 1.6f * u);
             }
         }
 
@@ -2349,7 +2896,7 @@ namespace DynamicIsland
                 p.CloseFigure();
                 g.FillPath(br, p);
             }
-            using (SolidBrush dark = new SolidBrush(Color.FromArgb(190, 12, 12, 16)))
+            using (SolidBrush dark = new SolidBrush(pal.SurfaceContainer))
             {
                 g.FillRectangle(dark, cx - 5.4f * u, cy - 1.2f * u, 3.6f * u, 1.5f * u);
                 g.FillRectangle(dark, cx - 4.3f * u, cy - 2.3f * u, 1.5f * u, 3.7f * u);
@@ -2364,151 +2911,147 @@ namespace DynamicIsland
             float u = box.Width / 16f;
             using (SolidBrush br = new SolidBrush(c))
                 FillRound(g, br, new RectangleF(cx - 3.6f * u, cy - 7.0f * u, 7.2f * u, 14.0f * u), 1.4f * u);
-            using (SolidBrush dark = new SolidBrush(Color.FromArgb(200, 12, 12, 16)))
+            using (SolidBrush dark = new SolidBrush(pal.SurfaceContainer))
                 g.FillRectangle(dark, cx - 2.6f * u, cy - 5.4f * u, 5.2f * u, 9.6f * u);
-            using (Pen p = new Pen(Color.FromArgb(200, 12, 12, 16), Math.Max(1f, (float)(1.1 * s))))
+            using (Pen p = new Pen(pal.SurfaceContainer, Math.Max(1f, (float)(1.1 * s))))
                 g.DrawEllipse(p, cx - 0.8f * u, cy + 4.9f * u, 1.6f * u, 1.6f * u);
         }
-        private static Color ActivityAccent(Activity a)
+
+        private Color ActivityAccent(Activity a)
         {
             switch (a.Kind)
             {
-                case ActivityKind.Stopwatch: return Color.FromArgb(255, 120, 200, 255);
-                case ActivityKind.Timer: return Color.FromArgb(255, 255, 190, 80);
-                case ActivityKind.Alarm: return Color.FromArgb(255, 255, 120, 110);
-                case ActivityKind.Device: return Color.FromArgb(255, 160, 230, 170);
-                default: return Color.FromArgb(255, 200, 200, 210);
+                case ActivityKind.Stopwatch: return pal.Primary;
+                case ActivityKind.Timer: return M3Theme.TimerPrimary;
+                case ActivityKind.Alarm: return M3Theme.AlarmPrimary;
+                case ActivityKind.Device: return M3Theme.ChargePrimary;
+                case ActivityKind.Download: return M3Theme.DownloadPrimary;
+                default: return pal.OnPrimaryContainer;
             }
         }
 
-        /// <summary>Space reserved on the right for the two control glyphs.</summary>
-        private static double ActivityButtonsWidth(Activity a, double s)
+        private Color ActivityContainer(Activity a)
         {
             switch (a.Kind)
             {
-                case ActivityKind.Stopwatch: return 62 * s;
-                case ActivityKind.Timer: return 62 * s;
-                case ActivityKind.Alarm: return 68 * s;
-                default: return 24 * s;              // notices just get a close cross
+                case ActivityKind.Stopwatch: return pal.PrimaryContainer;
+                case ActivityKind.Timer: return M3Theme.TimerContainer;
+                case ActivityKind.Alarm: return M3Theme.AlarmContainer;
+                case ActivityKind.Device: return M3Theme.ChargeContainer;
+                case ActivityKind.Download: return M3Theme.DownloadContainer;
+                default: return pal.PrimaryContainer;
             }
         }
 
-        private void DrawActivityButtons(Graphics g, RectangleF pill, double s, Activity a, Color accent)
-        {
-            double pad = 10 * s;
-            double cy = pill.Y + pill.Height / 2.0;
-            double d = 22 * s;
-
-            if (a.Kind == ActivityKind.Notification || a.Kind == ActivityKind.Device)
-            {
-                RectangleF close = new RectangleF((float)(pill.Right - pad - d), (float)(cy - d / 2), (float)d, (float)d);
-                DrawCross(g, close, s, Color.FromArgb(170, 255, 255, 255));
-                return;
-            }
-
-            RectangleF second = new RectangleF((float)(pill.Right - pad - d), (float)(cy - d / 2), (float)d, (float)d);
-            RectangleF first = new RectangleF((float)(second.X - d - 6 * s), (float)(cy - d / 2), (float)d, (float)d);
-
-            bool paused = !a.Running && !a.Finished;
-
-            if (a.Kind == ActivityKind.Alarm)
-            {
-                // left: snooze 10 minutes, right: dismiss
-                DrawGlyphPlus(g, first, s, Color.FromArgb(235, 255, 255, 255));
-                DrawCross(g, second, s, Color.FromArgb(235, 255, 255, 255));
-            }
-            else
-            {
-                if (a.Finished)
-                {
-                    // ringing timer: left resets, right stops
-                    DrawGlyphReset(g, first, s, Color.FromArgb(235, 255, 255, 255));
-                    DrawCross(g, second, s, Color.FromArgb(235, 255, 255, 255));
-                }
-                else
-                {
-                    if (paused) DrawGlyphPlay(g, first, s, Color.FromArgb(235, 255, 255, 255));
-                    else DrawGlyphPause(g, first, s, Color.FromArgb(235, 255, 255, 255));
-                    DrawGlyphReset(g, second, s, Color.FromArgb(235, 255, 255, 255));
-                }
-            }
-        }
-
-        // ---- small control glyphs ----
+        // ---- control glyphs ----
         private void DrawGlyphPause(Graphics g, RectangleF b, double s, Color c)
         {
-            float w = b.Width * 0.20f, h = b.Height * 0.52f;
+            float w = b.Width * 0.14f, h = b.Height * 0.42f;
             float cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
             using (SolidBrush br = new SolidBrush(c))
             {
-                FillRound(g, br, new RectangleF(cx - w * 1.5f, cy - h / 2, w, h), w * 0.35f);
-                FillRound(g, br, new RectangleF(cx + w * 0.5f, cy - h / 2, w, h), w * 0.35f);
+                FillRound(g, br, new RectangleF(cx - w * 1.45f, cy - h / 2, w, h), w * 0.45f);
+                FillRound(g, br, new RectangleF(cx + w * 0.45f, cy - h / 2, w, h), w * 0.45f);
             }
         }
 
         private void DrawGlyphPlay(Graphics g, RectangleF b, double s, Color c)
         {
-            float h = b.Height * 0.52f;
+            float h = b.Height * 0.44f;
             float cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
             using (SolidBrush br = new SolidBrush(c))
             using (GraphicsPath p = new GraphicsPath())
             {
                 p.AddPolygon(new PointF[]
                 {
-                    new PointF(cx - h * 0.34f, cy - h / 2),
-                    new PointF(cx - h * 0.34f, cy + h / 2),
+                    new PointF(cx - h * 0.32f, cy - h / 2),
+                    new PointF(cx - h * 0.32f, cy + h / 2),
                     new PointF(cx + h * 0.50f, cy)
                 });
                 g.FillPath(br, p);
             }
         }
 
+        private void DrawGlyphSkip(Graphics g, RectangleF b, double s, Color c, bool next)
+        {
+            float h = b.Height * 0.38f;
+            float cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
+            float barW = Math.Max(1.6f, b.Width * 0.08f);
+            using (SolidBrush br = new SolidBrush(c))
+            {
+                using (GraphicsPath p = new GraphicsPath())
+                {
+                    if (next)
+                    {
+                        p.AddPolygon(new PointF[]
+                        {
+                            new PointF(cx - h * 0.46f, cy - h / 2),
+                            new PointF(cx - h * 0.46f, cy + h / 2),
+                            new PointF(cx + h * 0.24f, cy)
+                        });
+                        g.FillPath(br, p);
+                        FillRound(g, br, new RectangleF(cx + h * 0.28f, cy - h / 2, barW, h), barW / 2);
+                    }
+                    else
+                    {
+                        p.AddPolygon(new PointF[]
+                        {
+                            new PointF(cx + h * 0.46f, cy - h / 2),
+                            new PointF(cx + h * 0.46f, cy + h / 2),
+                            new PointF(cx - h * 0.24f, cy)
+                        });
+                        g.FillPath(br, p);
+                        FillRound(g, br, new RectangleF(cx - h * 0.28f - barW, cy - h / 2, barW, h), barW / 2);
+                    }
+                }
+            }
+        }
+
         private void DrawGlyphReset(Graphics g, RectangleF b, double s, Color c)
         {
-            float r = b.Width * 0.26f;
+            float r = b.Width * 0.22f;
             float cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
-            using (Pen p = new Pen(c, Math.Max(1.2f, (float)(1.7 * s))))
+            using (Pen p = new Pen(c, Math.Max(1.3f, (float)(1.7 * s))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-                g.DrawArc(p, cx - r, cy - r, r * 2, r * 2, -60, 300);
+                g.DrawArc(p, cx - r, cy - r, r * 2, r * 2, -60, 290);
             }
             using (SolidBrush br = new SolidBrush(c))
             using (GraphicsPath path = new GraphicsPath())
             {
                 path.AddPolygon(new PointF[]
                 {
-                    new PointF(cx + r * 0.05f, cy - r * 1.45f),
-                    new PointF(cx + r * 0.95f, cy - r * 0.75f),
-                    new PointF(cx - r * 0.30f, cy - r * 0.45f)
+                    new PointF(cx + r * 0.05f, cy - r * 1.42f),
+                    new PointF(cx + r * 0.92f, cy - r * 0.72f),
+                    new PointF(cx - r * 0.28f, cy - r * 0.44f)
                 });
                 g.FillPath(br, path);
             }
         }
 
-        /// <summary>A plus sign with a tiny "10" hint - the alarm snooze control.</summary>
         private void DrawGlyphPlus(Graphics g, RectangleF b, double s, Color c)
         {
-            float arm = (float)(b.Width * 0.24);
-            float cx = b.X + b.Width / 2f, cy = (float)(b.Y + b.Height / 2f - 3.2 * s);
-            using (Pen p = new Pen(c, Math.Max(1.3f, (float)(1.8 * s))))
+            float arm = (float)(b.Width * 0.18);
+            float cx = b.X + b.Width / 2f, cy = (float)(b.Y + b.Height / 2f - 3.0 * s);
+            using (Pen p = new Pen(c, Math.Max(1.3f, (float)(1.7 * s))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
                 g.DrawLine(p, cx - arm, cy, cx + arm, cy);
                 g.DrawLine(p, cx, cy - arm, cx, cy + arm);
             }
-            Font f = Fonts.Get("Segoe UI Variable Text", 7.2f * (float)s, FontStyle.Bold);
-            using (SolidBrush br = new SolidBrush(Color.FromArgb((int)(c.A * 0.85), c)))
+            Font f = Fonts.Get("Segoe UI Variable Text", 7.0f * (float)s, FontStyle.Bold);
+            using (SolidBrush br = new SolidBrush(c))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
-                g.DrawString("10", f, br, new RectangleF(b.X, cy + arm * 0.9f, b.Width, b.Height * 0.36f), sf);
+                g.DrawString("10", f, br, new RectangleF(b.X, cy + arm * 0.8f, b.Width, b.Height * 0.36f), sf);
             }
         }
 
         private void DrawCross(Graphics g, RectangleF b, double s, Color c)
         {
-            float arm = b.Width * 0.20f;
+            float arm = b.Width * 0.18f;
             float cx = b.X + b.Width / 2f, cy = b.Y + b.Height / 2f;
             using (Pen p = new Pen(c, Math.Max(1.3f, (float)(1.8 * s))))
             {
@@ -2518,11 +3061,10 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>Circular progress ring: a dim track plus a bright accent arc.</summary>
         private void DrawRing(Graphics g, RectangleF box, double frac, double s, Color accent)
         {
-            float w = Math.Max(1.6f, (float)(2.6 * s));
-            using (Pen track = new Pen(Color.FromArgb(60, 255, 255, 255), w))
+            float w = Math.Max(1.8f, (float)(2.8 * s));
+            using (Pen track = new Pen(M3Theme.WithAlpha(accent, 65), w))
                 g.DrawEllipse(track, box);
             float sweep = (float)(Anim.Clamp01(frac) * 360.0);
             if (sweep < 1) return;
@@ -2531,11 +3073,6 @@ namespace DynamicIsland
                 arc.StartCap = LineCap.Round; arc.EndCap = LineCap.Round;
                 g.DrawArc(arc, box, -90, sweep);
             }
-        }
-
-        private void DrawBell(Graphics g, RectangleF box, double s, Color accent, bool ringing)
-        {
-            DrawBellGlyph(g, box, s, ringing ? accent : Color.FromArgb(235, 235, 240));
         }
 
         private void DrawBellGlyph(Graphics g, RectangleF box, double s, Color c)
@@ -2556,95 +3093,29 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>USB or Bluetooth glyph depending on the device class.</summary>
-        private void DrawDeviceGlyph(Graphics g, RectangleF box, double s, Color accent, string kind)
+        // ----------------------------------------------------- mini-player (M3)
+        private void DrawMiniPlayer(Graphics g, RectangleF pill, double s)
         {
-            bool bt = kind != null && kind.IndexOf("lue", StringComparison.OrdinalIgnoreCase) >= 0;
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float u = box.Width / 16f;
-            using (Pen p = new Pen(accent, Math.Max(1.2f, (float)(1.8 * s))))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-                if (bt)
-                {
-                    // Bluetooth rune
-                    g.DrawLine(p, cx, cy - 7 * u, cx, cy + 7 * u);
-                    g.DrawLine(p, cx, cy - 7 * u, cx + 4.5f * u, cy - 3 * u);
-                    g.DrawLine(p, cx + 4.5f * u, cy - 3 * u, cx - 4 * u, cy + 3 * u);
-                    g.DrawLine(p, cx, cy + 7 * u, cx + 4.5f * u, cy + 3 * u);
-                    g.DrawLine(p, cx + 4.5f * u, cy + 3 * u, cx - 4 * u, cy - 3 * u);
-                }
-                else
-                {
-                    // USB trident
-                    g.DrawLine(p, cx, cy + 7 * u, cx, cy - 6 * u);
-                    using (SolidBrush br = new SolidBrush(accent))
-                    {
-                        g.FillEllipse(br, cx - 2 * u, cy + 5.5f * u, 4 * u, 4 * u);
-                        using (GraphicsPath a = new GraphicsPath())
-                        {
-                            a.AddPolygon(new PointF[]
-                            {
-                                new PointF(cx, cy - 8 * u),
-                                new PointF(cx - 2.6f * u, cy - 4.4f * u),
-                                new PointF(cx + 2.6f * u, cy - 4.4f * u)
-                            });
-                            g.FillPath(br, a);
-                        }
-                    }
-                    g.DrawLine(p, cx, cy - 1 * u, cx - 4.5f * u, cy - 4 * u);
-                    g.DrawLine(p, cx, cy + 1.5f * u, cx + 4.5f * u, cy - 1.5f * u);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Mini-player: a disc (real artwork when available), the track title, and a
-        /// progress bar you can drag to seek. Tapping the disc skips to the next track.
-        /// </summary>
-        private void DrawMiniPlayer(Graphics g, RectangleF pill, double s, bool detached)
-        {
-            double pad = 10 * s;
-            double cy = pill.Y + pill.Height / 2.0;
-            double tile = pill.Height - pad * 1.4;
-
-            // the microphone lives in its own little island to the left, so the music
-            // pill keeps its normal padding either way
+            double pad = 9 * s;
+            double cy = pill.Y + (pill.Height - 3 * s) / 2.0;
+            double tile = pill.Height - pad * 1.45;
             RectangleF art = new RectangleF((float)(pill.X + pad), (float)(cy - tile / 2),
                 (float)tile, (float)tile);
 
-            // NOTE: the microphone is signalled by the little island OUTSIDE the pill,
-            // so nothing orange is drawn inside it here.
+            DrawArtworkTile(g, art, s, (float)(tile * 0.34));
 
-            using (GraphicsPath p = Round(art, (float)(tile * 0.34)))
-            {
-                if (artwork != null)
-                {
-                    GraphicsState st = g.Save();
-                    g.SetClip(p);
-                    g.DrawImage(artwork, art);
-                    g.Restore(st);
-                    using (Pen pen = new Pen(Color.FromArgb(60, 255, 255, 255), (float)(1 * s)))
-                        g.DrawPath(pen, p);
-                }
-                else
-                {
-                    using (LinearGradientBrush lg = new LinearGradientBrush(art,
-                        Color.FromArgb(255, 46, 46, 54), Color.FromArgb(255, 18, 18, 24), 60f))
-                        g.FillPath(lg, p);
-                    using (Pen pen = new Pen(Color.FromArgb(70, 255, 255, 255), (float)(1 * s)))
-                        g.DrawPath(pen, p);
-                }
-                // the disc sits on top of the artwork, so it reads as a record
-                DrawDisc(g, art, s, artwork == null ? 235 : 200);
-            }
+            // Animated 3-bar M3 equalizer on the right
+            double eqW = 18 * s;
+            RectangleF eqBox = new RectangleF((float)(pill.Right - pad - eqW), (float)(cy - 7 * s),
+                (float)eqW, (float)(14 * s));
+            DrawMiniEq(g, eqBox, s, pal.Primary);
 
-            // ---- title only (no artist clutter), vertically centred
-            double tx = art.Right + 10 * s;
-            double textW = pill.Right - pad - tx;
+            // Track title + optional artist preview
+            double tx = art.Right + 9 * s;
+            double textW = eqBox.Left - 8 * s - tx;
             string title = media.Title.Length > 0 ? media.Title : "Playing";
             Font fTitle = Fonts.Get("Segoe UI Variable Text", 11.2f * (float)s, FontStyle.Bold);
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+            using (SolidBrush ink = new SolidBrush(pal.OnSurface))
             using (StringFormat sf = new StringFormat())
             {
                 sf.LineAlignment = StringAlignment.Center;
@@ -2653,80 +3124,74 @@ namespace DynamicIsland
                 sf.Trimming = StringTrimming.EllipsisCharacter;
                 if (textW > 24 * s)
                     g.DrawString(title, fTitle, ink,
-                        new RectangleF((float)tx, (float)(pill.Y - 1.5 * s), (float)textW, pill.Height), sf);
+                        new RectangleF((float)tx, (float)(pill.Y - 2.0 * s), (float)textW, pill.Height), sf);
             }
 
-            // ---- progress bar along the bottom, draggable to seek
+            // M3 Primary progress bar along bottom edge (draggable to seek)
             long dur = media.DurationMs;
             if (dur > 1000)
             {
                 long pos = seekPreviewMs >= 0 ? seekPreviewMs : media.PositionMs;
                 double frac = Anim.Clamp01(pos / (double)dur);
-                float barH = (float)(2.6 * s);
-                float barY = pill.Bottom - (float)pad * 0.75f;
-                RectangleF track = new RectangleF((float)(pill.X + pad), barY, (float)(pill.Width - pad * 2), barH);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(60, 255, 255, 255)))
+                float barH = (float)(3.0 * s);
+                float barY = pill.Bottom - (float)(5.5 * s);
+                double barPad = 14 * s;
+                RectangleF track = new RectangleF((float)(pill.X + barPad), barY, (float)(pill.Width - barPad * 2), barH);
+                using (SolidBrush b = new SolidBrush(pal.SurfaceHighest))
                     FillRound(g, b, track, barH / 2);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+                using (SolidBrush b = new SolidBrush(pal.Primary))
                     FillRound(g, b, new RectangleF(track.X, track.Y,
                         (float)Math.Max(barH, track.Width * frac), barH), barH / 2);
             }
         }
 
-        /// <summary>Vinyl disc: dark platter, grooves, light label.</summary>
-        private void DrawDisc(Graphics g, RectangleF tile, double s, int alpha)
+        private void DrawArtworkTile(Graphics g, RectangleF art, double s, float radius)
         {
-            float cx = tile.X + tile.Width / 2f, cy = tile.Y + tile.Height / 2f;
-            float R = tile.Width * 0.27f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(alpha * 0.72), 12, 12, 14)))
-                g.FillEllipse(b, cx - R, cy - R, R * 2, R * 2);
-            using (Pen pen = new Pen(Color.FromArgb((int)(alpha * 0.55), 255, 255, 255), Math.Max(0.7f, (float)(0.8 * s))))
-                g.DrawEllipse(pen, cx - R, cy - R, R * 2, R * 2);
-            using (Pen pen = new Pen(Color.FromArgb((int)(alpha * 0.30), 255, 255, 255), Math.Max(0.6f, (float)(0.7 * s))))
+            using (GraphicsPath p = Round(art, radius))
             {
-                g.DrawEllipse(pen, cx - R * 0.70f, cy - R * 0.70f, R * 1.40f, R * 1.40f);
-                g.DrawEllipse(pen, cx - R * 0.50f, cy - R * 0.50f, R * 1.00f, R * 1.00f);
+                if (artwork != null)
+                {
+                    GraphicsState st = g.Save();
+                    g.SetClip(p);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(artwork, art);
+                    g.Restore(st);
+                    using (Pen pen = new Pen(M3Theme.WithAlpha(pal.Primary, 110), (float)(1.0 * s)))
+                        g.DrawPath(pen, p);
+                }
+                else
+                {
+                    using (SolidBrush bg = new SolidBrush(pal.PrimaryContainer))
+                        g.FillPath(bg, p);
+                    DrawNote(g, art, s, pal.OnPrimaryContainer);
+                }
             }
-            float lr = R * 0.30f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 235, 235, 240)))
-                g.FillEllipse(b, cx - lr, cy - lr, lr * 2, lr * 2);
-            float hr = R * 0.09f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 20, 20, 22)))
-                g.FillEllipse(b, cx - hr, cy - hr, hr * 2, hr * 2);
+        }
+
+        private void DrawMiniEq(Graphics g, RectangleF box, double s, Color color)
+        {
+            int bars = 3;
+            float gap = (float)(2.4 * s);
+            float bw = Math.Max(2f, (box.Width - gap * (bars - 1)) / bars);
+            double t = since.Elapsed.TotalSeconds;
+            for (int i = 0; i < bars; i++)
+            {
+                double wave = 0.35 + 0.65 * Math.Abs(Math.Sin(t * (3.2 + i * 1.1) + i * 1.4));
+                float bh = (float)Math.Max(bw, box.Height * wave);
+                float x = box.X + i * (bw + gap);
+                float y = box.Y + (box.Height - bh) / 2f;
+                Color c = i == 1 ? pal.Tertiary : color;
+                using (SolidBrush br = new SolidBrush(c))
+                    FillRound(g, br, new RectangleF(x, y, bw, bh), bw / 2f);
+            }
         }
 
         private static Color ColorFromHash(int hash)
         {
             double h = (hash % 360) / 360.0;
-            return FromHsl(h, 0.62, 0.56);
+            return M3Theme.FromHsl(h, 0.62, 0.56);
         }
 
-        private static Color FromHsl(double h, double sat, double light)
-        {
-            double r, g, b;
-            if (sat == 0) { r = g = b = light; }
-            else
-            {
-                double q = light < 0.5 ? light * (1 + sat) : light + sat - light * sat;
-                double p = 2 * light - q;
-                r = Hue(p, q, h + 1.0 / 3);
-                g = Hue(p, q, h);
-                b = Hue(p, q, h - 1.0 / 3);
-            }
-            return Color.FromArgb(255, (int)(r * 255), (int)(g * 255), (int)(b * 255));
-        }
-
-        private static double Hue(double p, double q, double t)
-        {
-            if (t < 0) t += 1;
-            if (t > 1) t -= 1;
-            if (t < 1.0 / 6) return p + (q - p) * 6 * t;
-            if (t < 1.0 / 2) return q;
-            if (t < 2.0 / 3) return p + (q - p) * (2.0 / 3 - t) * 6;
-            return p;
-        }
-
-        /// <summary>Set to true to have Guard print the failing draw step and its stack.</summary>
         public static bool Trace = false;
         private static void Guard(string what, Action body)
         {
@@ -2740,213 +3205,299 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>Full expanded panel: waveform, clock, battery, then volume + brightness rows.</summary>
-        /// <summary>
-        /// The region the panel's CONTENT is laid out in. The shell may be much wider than
-        /// this (openwidth up to the full screen), but the guts stay at a comfortable width
-        /// and are centred inside the shell - the user asked for the width of the island,
-        /// not the width of its interior.
-        /// </summary>
         private static RectangleF ContentRect(RectangleF pill, double s)
         {
             double cw = Math.Min(pill.Width, PanelMaxW * s);
             return new RectangleF((float)(pill.X + (pill.Width - cw) / 2.0), pill.Y, (float)cw, pill.Height);
         }
 
+        // ----------------------------------------------- expanded panel (M3)
         private void DrawPanel(Graphics g, RectangleF pill, double s, double opacity)
         {
             int a = (int)(255 * opacity);
             if (a <= 2) return;
-            RectangleF c = ContentRect(pill, s);         // the interior, not the shell
+            RectangleF c = ContentRect(pill, s);
             double pad = 16 * s;
-            double top = pill.Y + 11 * s;
 
-            // ---- battery readout owns the top row, so it never collides with the waveform
-            DrawBattery(g, new RectangleF((float)(c.Right - pad - 52 * s),
-                (float)(top + 3 * s), (float)(18 * s), (float)(10 * s)), s, (int)(a * 0.85));
+            // ---- 1. Header: M3 Display Clock + Date on left, Tonal Battery Chip on right ----
+            double headTop = pill.Y + 13 * s;
+            Font fTime = Fonts.Get("Segoe UI Variable Display", 22.0f * (float)s, FontStyle.Bold);
+            Font fDate = Fonts.Get("Segoe UI Variable Text", 10.6f * (float)s, FontStyle.Regular);
+            Font fChip = Fonts.Get("Segoe UI Variable Text", 10.4f * (float)s, FontStyle.Bold);
 
-            double level = volume < 0 ? 0.5 : (muted ? 0.04 : 0.16 + volume * 0.84);
-            DrawWave(g, new RectangleF((float)(c.X + pad), (float)(top + 24 * s),
-                (float)(c.Width - pad * 2), (float)(26 * s)), s, level, a);
-
-            Font fDate = Fonts.Get("Segoe UI Variable Text", 9.6f * (float)s, FontStyle.Regular);
-            Font fTime = Fonts.Get("Segoe UI Variable Display", 19.5f * (float)s, FontStyle.Regular);
-            Font fSmall = Fonts.Get("Segoe UI Variable Text", 10.4f * (float)s, FontStyle.Regular);
-            using (SolidBrush dim = new SolidBrush(Color.FromArgb((int)(a * 0.55), 255, 255, 255)))
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
-            using (SolidBrush soft = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
+            using (SolidBrush ink = new SolidBrush(M3Theme.WithAlpha(pal.OnSurface, a)))
+            using (SolidBrush dim = new SolidBrush(M3Theme.WithAlpha(pal.OnSurfaceVariant, a)))
             using (StringFormat sf = new StringFormat())
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Alignment = StringAlignment.Near;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+
+                string timeStr = DateTime.Now.ToString("HH:mm");
+                SizeF timeSz = g.MeasureString(timeStr, fTime);
+                g.DrawString(timeStr, fTime, ink,
+                    new RectangleF((float)(c.X + pad), (float)headTop, timeSz.Width + 6f, (float)(30 * s)), sf);
+                g.DrawString(dateText, fDate, dim,
+                    new RectangleF((float)(c.X + pad + timeSz.Width + 6 * s), (float)(headTop + 5 * s),
+                        (float)(c.Width * 0.45), (float)(22 * s)), sf);
+            }
+
+            // Battery M3 tonal chip (right side of header)
+            bool plugged = acPower || charging;
+            string battStr = battery >= 0 ? (battery + "%") : "AC";
+            double chipH = 26 * s;
+            double chipW = (battery >= 0 ? 74 : 58) * s;
+            RectangleF battChip = new RectangleF((float)(c.Right - pad - chipW), (float)(headTop + 2 * s),
+                (float)chipW, (float)chipH);
+            Color battBg = plugged ? M3Theme.ChargeContainer : pal.SecondaryContainer;
+            Color battFg = plugged ? M3Theme.ChargeOnContainer : pal.OnSecondaryContainer;
+
+            using (SolidBrush bg = new SolidBrush(M3Theme.WithAlpha(battBg, a)))
+                FillRound(g, bg, battChip, (float)(chipH / 2.0));
+            DrawBattery(g, new RectangleF((float)(battChip.X + 9 * s), (float)(battChip.Y + (chipH - 10 * s) / 2.0),
+                (float)(18 * s), (float)(10 * s)), s, a, battFg, plugged);
+            using (SolidBrush fg = new SolidBrush(M3Theme.WithAlpha(battFg, a)))
             using (StringFormat right = new StringFormat())
             {
                 right.LineAlignment = StringAlignment.Center;
                 right.Alignment = StringAlignment.Far;
+                g.DrawString(battStr, fChip, fg,
+                    new RectangleF((float)(battChip.X + 28 * s), battChip.Y, (float)(chipW - 36 * s), (float)chipH), right);
+            }
 
-                string battText = battery >= 0 ? battery + "%" + (charging ? " +" : "") : "AC";
-                g.DrawString(battText, fSmall, soft,
-                    new RectangleF((float)(c.Right - pad - 32 * s), (float)(top - 1 * s), (float)(32 * s), (float)(18 * s)), right);
+            // ---- 2. Middle M3 Hero Card (Media Card when playing, Tonal Visualizer otherwise) ----
+            RectangleF hero = new RectangleF((float)(c.X + pad), (float)(pill.Y + 56 * s),
+                (float)(c.Width - pad * 2), (float)(74 * s));
+            using (SolidBrush hbg = new SolidBrush(M3Theme.WithAlpha(pal.SurfaceHigh, a)))
+                FillRound(g, hbg, hero, (float)(18 * s));
+            using (Pen hrim = new Pen(M3Theme.WithAlpha(pal.OutlineVariant, (int)(a * 0.55)), (float)(1.0 * s)))
+            using (GraphicsPath hp = Round(hero, (float)(18 * s)))
+                g.DrawPath(hrim, hp);
 
-                float y = (float)(top + 62 * s);
-                g.DrawString(dateText, fDate, dim,
-                    new RectangleF((float)(c.X + pad), y, (float)(c.Width - pad * 2), (float)(15 * s)), sf);
-                g.DrawString(DateTime.Now.ToString("HH:mm"), fTime, ink,
-                    new RectangleF((float)(c.X + pad), (float)(y + 12 * s), (float)(c.Width - pad * 2), (float)(32 * s)), sf);
+            if (media.HasTrack)
+            {
+                DrawHeroMedia(g, hero, s, a);
+            }
+            else
+            {
+                double level = volume < 0 ? 0.5 : (muted ? 0.06 : 0.18 + volume * 0.82);
+                RectangleF waveBox = new RectangleF((float)(hero.X + 14 * s), (float)(hero.Y + 14 * s),
+                    (float)(hero.Width - 28 * s), (float)(hero.Height - 28 * s));
+                DrawWave(g, waveBox, s, level, a, 38);
+            }
 
-                // separator
-                using (Pen pen = new Pen(Color.FromArgb((int)(a * 0.12), 255, 255, 255), (float)(1 * s)))
-                    g.DrawLine(pen, (float)(c.X + pad), (float)(pill.Y + 120 * s), (float)(c.Right - pad), (float)(pill.Y + 120 * s));
+            // ---- 3. M3 Expressive Thick Pill Sliders (Volume & Brightness) ----
+            double row1Y = pill.Y + 142 * s;
+            double row2Y = pill.Y + 178 * s;
+            double rowH = 28 * s;
+            double pillX = c.X + pad;
+            double pillW = c.Width - pad * 2;
 
-                // ---- volume row
-                double row1 = pill.Y + 127 * s;
-                DrawSpeaker(g, new RectangleF((float)(c.X + pad), (float)(row1 - 1 * s),
-                    (float)(19 * s), (float)(19 * s)), s, a, muted);
-                double tx = c.X + pad + 28 * s;
-                double tw = c.Width - pad * 2 - 28 * s - 44 * s;
-                DrawSlider(g, (float)tx, (float)(row1 + 8.5 * s), (float)tw, s,
-                    volume < 0 ? 0 : (muted ? 0 : volume), a, null);
-                string volText = muted ? "muted" : (volume < 0 ? "--" : Math.Round(volume * 100) + "%");
-                g.DrawString(volText, fSmall, soft,
-                    new RectangleF((float)(c.Right - pad - 40 * s), (float)(row1 + 1 * s), (float)(40 * s), (float)(16 * s)), right);
+            double vFrac = volume < 0 ? 0 : (muted ? 0 : volume);
+            string volText = muted ? "mute" : (volume < 0 ? "--" : Math.Round(volume * 100) + "%");
+            DrawM3SliderRow(g, new RectangleF((float)pillX, (float)row1Y, (float)pillW, (float)rowH),
+                s, vFrac, a, pal.Primary, pal.OnPrimary, volText, true, muted);
 
-                // ---- brightness row
-                double row2 = pill.Y + 152 * s;
-                DrawSun(g, new RectangleF((float)(c.X + pad), (float)(row2 - 1 * s),
-                    (float)(19 * s), (float)(19 * s)), s, a, brightness);
-                bool bav = brightness >= 0;
-                double bfrac = bav ? Anim.Clamp01((brightness - Brightness.Min) / (double)Math.Max(1, Brightness.Max - Brightness.Min)) : 0;
-                DrawSlider(g, (float)tx, (float)(row2 + 8.5 * s), (float)tw, s, bfrac, a, null);
-                g.DrawString(bav ? Math.Round(bfrac * 100) + "%" : "n/a", fSmall, soft,
-                    new RectangleF((float)(c.Right - pad - 40 * s), (float)(row2 + 1 * s), (float)(40 * s), (float)(16 * s)), right);
+            bool bav = brightness >= 0;
+            double bFrac = bav ? Anim.Clamp01((brightness - Brightness.Min) / (double)Math.Max(1, Brightness.Max - Brightness.Min)) : 0;
+            string brText = bav ? Math.Round(bFrac * 100) + "%" : "n/a";
+            DrawM3SliderRow(g, new RectangleF((float)pillX, (float)row2Y, (float)pillW, (float)rowH),
+                s, bFrac, a, pal.Tertiary, pal.OnTertiary, brText, false, false);
+        }
+
+        private void DrawHeroMedia(Graphics g, RectangleF hero, double s, int a)
+        {
+            double pad = 11 * s;
+            double artD = hero.Height - pad * 2;
+            RectangleF artRect = new RectangleF((float)(hero.X + pad), (float)(hero.Y + pad), (float)artD, (float)artD);
+            DrawArtworkTile(g, artRect, s, (float)(12 * s));
+
+            RectangleF rPrev, rPlay, rNext;
+            HeroMediaButtonRects(hero, s, out rPrev, out rPlay, out rNext);
+
+            // Tonal Prev & Next circular buttons, Filled Primary Play/Pause squircle button
+            using (SolidBrush sb = new SolidBrush(M3Theme.WithAlpha(pal.SecondaryContainer, a)))
+            {
+                g.FillEllipse(sb, rPrev);
+                g.FillEllipse(sb, rNext);
+            }
+            using (SolidBrush pb = new SolidBrush(M3Theme.WithAlpha(pal.Primary, a)))
+                FillRound(g, pb, rPlay, (float)(11 * s));
+
+            Color secFg = M3Theme.WithAlpha(pal.OnSecondaryContainer, a);
+            Color priFg = M3Theme.WithAlpha(pal.OnPrimary, a);
+            DrawGlyphSkip(g, rPrev, s, secFg, false);
+            if (media.Playing) DrawGlyphPause(g, rPlay, s, priFg);
+            else DrawGlyphPlay(g, rPlay, s, priFg);
+            DrawGlyphSkip(g, rNext, s, secFg, true);
+
+            // Title & artist text
+            double tx = artRect.Right + 10 * s;
+            double tw = rPrev.Left - 8 * s - tx;
+            if (tw > 16 * s)
+            {
+                Font fTitle = Fonts.Get("Segoe UI Variable Text", 12.2f * (float)s, FontStyle.Bold);
+                Font fArtist = Fonts.Get("Segoe UI Variable Text", 10.2f * (float)s, FontStyle.Regular);
+                using (SolidBrush ink = new SolidBrush(M3Theme.WithAlpha(pal.OnSurface, a)))
+                using (SolidBrush dim = new SolidBrush(M3Theme.WithAlpha(pal.OnSurfaceVariant, a)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Near;
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+
+                    string title = media.Title.Length > 0 ? media.Title : "Playing";
+                    g.DrawString(title, fTitle, ink,
+                        new RectangleF((float)tx, (float)(hero.Y + 14 * s), (float)tw, (float)(22 * s)), sf);
+                    if (!string.IsNullOrEmpty(media.Artist))
+                        g.DrawString(media.Artist, fArtist, dim,
+                            new RectangleF((float)tx, (float)(hero.Y + 36 * s), (float)tw, (float)(20 * s)), sf);
+                }
             }
         }
 
-        /// <summary>
-        /// Compact volume bezel: speaker glyph, percentage, then a filled bar.
-        /// IMPORTANT: the pill arrives already in physical pixels, so offsets inside it are
-        /// scaled by (1 + scale) terms only where a design-pixel margin is intended.
-        /// </summary>
+        /// <summary>Material You expressive pill slider row: icon chip + thick filled track + value.</summary>
+        private void DrawM3SliderRow(Graphics g, RectangleF row, double s, double frac, int a,
+            Color activeFill, Color onActive, string label, bool isVolume, bool isMuted)
+        {
+            double iconW = 28 * s;
+            RectangleF iconChip = new RectangleF(row.X, row.Y, (float)iconW, row.Height);
+            Color chipBg = (isVolume && isMuted) ? M3Theme.AlarmContainer : pal.SurfaceHighest;
+            Color chipFg = (isVolume && isMuted) ? M3Theme.AlarmOnContainer : pal.OnSurface;
+            using (SolidBrush bg = new SolidBrush(M3Theme.WithAlpha(chipBg, a)))
+                g.FillEllipse(bg, iconChip);
+
+            RectangleF glyph = new RectangleF((float)(iconChip.X + 5.5 * s), (float)(iconChip.Y + 5.5 * s),
+                (float)(iconChip.Width - 11 * s), (float)(iconChip.Height - 11 * s));
+            if (isVolume) DrawSpeaker(g, glyph, s, a, isMuted, chipFg);
+            else DrawSun(g, glyph, s, a, brightness, chipFg);
+
+            double trackX = row.X + 34 * s;
+            double labelW = 42 * s;
+            double trackW = row.Width - 34 * s - labelW - 4 * s;
+            if (trackW > 12 * s)
+            {
+                float trackH = (float)(14 * s);
+                float trackY = row.Y + (row.Height - trackH) / 2f;
+                RectangleF track = new RectangleF((float)trackX, trackY, (float)trackW, trackH);
+
+                // Inactive M3 track
+                using (SolidBrush tb = new SolidBrush(M3Theme.WithAlpha(pal.SurfaceHighest, a)))
+                    FillRound(g, tb, track, trackH / 2f);
+
+                // Active M3 filled bar + crisp vertical pill handle
+                double clamped = Anim.Clamp01(frac);
+                float fw = (float)(track.Width * clamped);
+                if (fw > 1f)
+                {
+                    using (SolidBrush fb = new SolidBrush(M3Theme.WithAlpha(activeFill, a)))
+                        FillRound(g, fb, new RectangleF(track.X, track.Y, Math.Max(trackH, fw), trackH), trackH / 2f);
+                }
+
+                // Expressive M3 thumb pill
+                float handleW = (float)(4.0 * s);
+                float handleH = (float)(20.0 * s);
+                float hx = track.X + Math.Max(handleW / 2f, Math.Min(track.Width - handleW / 2f, fw)) - handleW / 2f;
+                float hy = row.Y + (row.Height - handleH) / 2f;
+                using (SolidBrush halo = new SolidBrush(M3Theme.WithAlpha(pal.SurfaceContainer, a)))
+                    FillRound(g, halo, new RectangleF(hx - (float)(2 * s), hy - (float)(1 * s),
+                        handleW + (float)(4 * s), handleH + (float)(2 * s)), (handleW + (float)(4 * s)) / 2f);
+                using (SolidBrush hb = new SolidBrush(M3Theme.WithAlpha(activeFill, a)))
+                    FillRound(g, hb, new RectangleF(hx, hy, handleW, handleH), handleW / 2f);
+            }
+
+            Font fVal = Fonts.Get("Segoe UI Variable Text", 10.6f * (float)s, FontStyle.Bold);
+            using (SolidBrush fg = new SolidBrush(M3Theme.WithAlpha(pal.OnSurfaceVariant, a)))
+            using (StringFormat right = new StringFormat())
+            {
+                right.LineAlignment = StringAlignment.Center;
+                right.Alignment = StringAlignment.Far;
+                g.DrawString(label, fVal, fg,
+                    new RectangleF((float)(row.Right - labelW), row.Y, (float)labelW, row.Height), right);
+            }
+        }
+
+        // ----------------------------------------------------- volume HUD (M3)
         private void DrawHud(Graphics g, RectangleF pill, double s, double opacity)
         {
             int a = (int)(255 * Anim.Clamp01(opacity));
             if (a <= 2) return;
 
-            double pad = 15 * s;                       // design margin -> physical
+            double pad = 8 * s;
             double cy = pill.Y + pill.Height / 2.0;
             double frac = volume < 0 ? 0 : (muted ? 0 : volume);
 
-            DrawSpeaker(g, new RectangleF((float)(pill.X + pad), (float)(cy - 8 * s),
-                (float)(16 * s), (float)(16 * s)), s, a, muted);
+            // Tonal speaker badge on left
+            double chipD = pill.Height - 10 * s;
+            RectangleF chip = new RectangleF((float)(pill.X + pad), (float)(cy - chipD / 2.0), (float)chipD, (float)chipD);
+            Color chipBg = muted ? M3Theme.AlarmContainer : pal.PrimaryContainer;
+            Color chipFg = muted ? M3Theme.AlarmOnContainer : pal.OnPrimaryContainer;
+            using (SolidBrush bg = new SolidBrush(M3Theme.WithAlpha(chipBg, a)))
+                g.FillEllipse(bg, chip);
+            DrawSpeaker(g, new RectangleF((float)(chip.X + 5 * s), (float)(chip.Y + 5 * s),
+                (float)(chipD - 10 * s), (float)(chipD - 10 * s)), s, a, muted, chipFg);
 
+            // Percentage on the right
             string txt = muted ? "mute" : (volume < 0 ? "--" : Math.Round(volume * 100) + "%");
-            double textX = pill.X + pad + 21 * s;
-            double textW = 34 * s;
-            Font f = Fonts.Get("Segoe UI Variable Text", 10.4f * (float)s, FontStyle.Regular);
-            using (SolidBrush ink = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
-            using (StringFormat sf = new StringFormat())
+            double textW = 38 * s;
+            Font f = Fonts.Get("Segoe UI Variable Text", 10.8f * (float)s, FontStyle.Bold);
+            using (SolidBrush ink = new SolidBrush(M3Theme.WithAlpha(pal.OnSurface, a)))
+            using (StringFormat right = new StringFormat())
             {
-                sf.LineAlignment = StringAlignment.Center;
-                sf.Alignment = StringAlignment.Near;
+                right.LineAlignment = StringAlignment.Center;
+                right.Alignment = StringAlignment.Far;
                 g.DrawString(txt, f, ink,
-                    new RectangleF((float)textX, pill.Y, (float)textW, pill.Height), sf);
+                    new RectangleF((float)(pill.Right - pad - textW - 2 * s), pill.Y, (float)textW, pill.Height), right);
             }
 
-            // the bar takes whatever is left, but only if that leaves a usable width
-            double bx = textX + textW + 7 * s;
-            double bw = pill.Right - pad - bx;
-            if (bw < 12 * s) return;
+            // Thick M3 progress bar in middle
+            double bx = chip.Right + 10 * s;
+            double bw = pill.Right - pad - textW - 10 * s - bx;
+            if (bw < 14 * s) return;
 
-            RectangleF track = new RectangleF((float)bx, (float)(cy - 3.5 * s), (float)bw, (float)(7 * s));
-            using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(a * 0.22), 255, 255, 255)))
-                FillRound(g, b, track, (float)(3.5 * s));
+            float barH = (float)(10 * s);
+            RectangleF track = new RectangleF((float)bx, (float)(cy - barH / 2.0), (float)bw, barH);
+            using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(pal.SurfaceHighest, a)))
+                FillRound(g, b, track, barH / 2f);
             if (frac > 0.005)
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
+                using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(pal.Primary, a)))
                     FillRound(g, b, new RectangleF(track.X, track.Y,
-                        (float)Math.Max(track.Height, track.Width * frac), track.Height), (float)(3.5 * s));
+                        (float)Math.Max(barH, track.Width * frac), barH), barH / 2f);
         }
 
         // ------------------------------------------------------------ primitives
-        private void DrawWave(Graphics g, RectangleF box, double s, double level, int alpha)
-        {
-            DrawWave(g, box, s, level, alpha, 42);
-        }
-
         private void DrawWave(Graphics g, RectangleF box, double s, double level, int alpha, int bars)
         {
             double mid = box.Y + box.Height / 2.0;
-            double gapX = 2.3 * s;
-            if (bars > 20) gapX = 2.3 * s; else gapX = 1.6 * s;
-            double bw = Math.Max(1.3, (box.Width - gapX * (bars - 1)) / bars);
+            double gapX = 2.6 * s;
+            double bw = Math.Max(1.8, (box.Width - gapX * (bars - 1)) / bars);
             double t = since.Elapsed.TotalSeconds;
 
             for (int i = 0; i < bars; i++)
             {
                 double p = bars > 1 ? i / (double)(bars - 1) : 0;
-                // compact waveforms want a flatter envelope, wide ones taper more
-                double env = bars > 20 ? Math.Sin(Math.PI * p) : 0.55 + 0.45 * Math.Sin(Math.PI * p);
-                double wob = 0.5 + 0.5 * Math.Sin(t * 1.7 + i * 0.55) * Math.Sin(t * 0.86 + i * 0.21);
-                double amp = box.Height * 0.46 * env * (0.25 + wob * 0.75) * (0.14 + level * 1.05);
-                double hgt = Math.Max(1.1 * s, Math.Abs(amp));
+                double env = Math.Sin(Math.PI * p);
+                double wob = 0.5 + 0.5 * Math.Sin(t * 1.9 + i * 0.52) * Math.Sin(t * 0.92 + i * 0.24);
+                double amp = box.Height * 0.48 * env * (0.25 + wob * 0.75) * (0.16 + level * 0.96);
+                double hgt = Math.Max(1.6 * s, Math.Abs(amp));
                 double x = box.X + i * (bw + gapX);
-                int al = (int)(alpha * (0.5 + 0.5 * env));
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(al, 255, 255, 255)))
+                Color barCol = M3Theme.LerpColor(pal.Primary, pal.Tertiary, p);
+                int al = (int)(alpha * (0.45 + 0.55 * env));
+                using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(barCol, al)))
                     FillRound(g, b, new RectangleF((float)x, (float)(mid - hgt), (float)bw, (float)(hgt * 2)), (float)(bw / 2));
             }
         }
 
-        /// <summary>Camera body with a lens, used by the privacy indicator.</summary>
-        private void DrawCamera(Graphics g, RectangleF box, double s, int alpha)
-        {
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float u = box.Width / 16f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-            {
-                using (GraphicsPath p = Round(new RectangleF(cx - 7 * u, cy - 4.4f * u, 11 * u, 8.8f * u), 1.8f * (float)u))
-                    g.FillPath(b, p);
-                // lens housing
-                using (GraphicsPath p = new GraphicsPath())
-                {
-                    p.AddPolygon(new PointF[]
-                    {
-                        new PointF(cx + 4 * u, cy - 1.6f * u),
-                        new PointF(cx + 7.2f * u, cy - 4.2f * u),
-                        new PointF(cx + 7.2f * u, cy + 4.2f * u),
-                        new PointF(cx + 4 * u, cy + 1.6f * u)
-                    });
-                    g.FillPath(b, p);
-                }
-            }
-            // dark lens dot
-            using (SolidBrush dark = new SolidBrush(Color.FromArgb(alpha, 14, 14, 16)))
-                g.FillEllipse(dark, cx - 4.4f * u, cy - 2 * u, 4 * u, 4 * u);
-        }
-
-        /// <summary>Microphone capsule on a stand.</summary>
-        private void DrawMic(Graphics g, RectangleF box, double s, int alpha)
-        {
-            float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-            float u = box.Width / 16f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-            {
-                using (GraphicsPath p = Round(new RectangleF(cx - 2.3f * u, cy - 7 * u, 4.6f * u, 8.6f * u), 2.3f * (float)u))
-                    g.FillPath(b, p);
-                using (Pen pen = new Pen(Color.FromArgb(alpha, 255, 255, 255), 1.5f * (float)s))
-                {
-                    g.DrawArc(pen, cx - 4.6f * u, cy - 4.4f * u, 9.2f * u, 8.4f * u, 0, 180);
-                    g.DrawLine(pen, cx, cy + 4 * u, cx, cy + 6.6f * u);
-                    g.DrawLine(pen, cx - 2.6f * u, cy + 6.6f * u, cx + 2.6f * u, cy + 6.6f * u);
-                }
-            }
-        }
-
-        /// <summary>Music note, used when no artwork is available.</summary>
-        private void DrawNote(Graphics g, RectangleF tile, double s, int alpha)
+        private void DrawNote(Graphics g, RectangleF tile, double s, Color color)
         {
             float cx = tile.X + tile.Width / 2f, cy = tile.Y + tile.Height / 2f;
             float u = tile.Width / 16f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
+            using (SolidBrush b = new SolidBrush(color))
             {
                 g.FillEllipse(b, cx - 5.4f * u, cy + 2.2f * u, 4.4f * u, 3.4f * u);
                 g.FillEllipse(b, cx + 1.6f * u, cy + 1.0f * u, 4.4f * u, 3.4f * u);
-                using (Pen pen = new Pen(Color.FromArgb(alpha, 255, 255, 255), 1.7f * (float)s))
+                using (Pen pen = new Pen(color, 1.7f * (float)s))
                 {
                     g.DrawLine(pen, cx - 1.2f * u, cy + 3.6f * u, cx - 1.2f * u, cy - 5.4f * u);
                     g.DrawLine(pen, cx + 5.8f * u, cy + 2.4f * u, cx + 5.8f * u, cy - 6.2f * u);
@@ -2955,74 +3506,31 @@ namespace DynamicIsland
             }
         }
 
-        private void DrawSlider(Graphics g, float x, float y, float width, double s, double frac, int alpha, double[] ticks)
-        {
-            float hgt = (float)(5 * s);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(alpha * 0.20), 255, 255, 255)))
-                FillRound(g, b, new RectangleF(x, y - hgt / 2, width, hgt), hgt / 2);
-
-            float fw = (float)(width * Anim.Clamp01(frac));
-            if (fw > 0.6f)
-            {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                    FillRound(g, b, new RectangleF(x, y - hgt / 2, fw, hgt), hgt / 2);
-                float kr = (float)(6.2 * s);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                    g.FillEllipse(b, x + fw - kr, y - kr, kr * 2, kr * 2);
-            }
-            if (ticks != null)
-            {
-                foreach (double tk in ticks)
-                {
-                    float tx = x + (float)(width * tk);
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(alpha * 0.30), 255, 255, 255)))
-                        g.FillEllipse(b, tx - (float)(0.95 * s), y + (float)(6.4 * s), (float)(1.9 * s), (float)(1.9 * s));
-                }
-            }
-        }
-
-        private void DrawBattery(Graphics g, RectangleF box, double s, int alpha)
+        private void DrawBattery(Graphics g, RectangleF box, double s, int alpha, Color color, bool plugged)
         {
             float rad = (float)(box.Height * 0.32);
-            using (Pen pen = new Pen(Color.FromArgb((int)(alpha * 0.5), 255, 255, 255), (float)(1.1 * s)))
+            using (Pen pen = new Pen(M3Theme.WithAlpha(color, (int)(alpha * 0.85)), (float)(1.2 * s)))
             using (GraphicsPath p = Round(new RectangleF(box.X, box.Y, box.Width, box.Height), rad))
                 g.DrawPath(pen, p);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb((int)(alpha * 0.45), 255, 255, 255)))
-                g.FillRectangle(b, box.Right + (float)(0.9 * s), box.Y + box.Height * 0.34f, (float)(1.7 * s), box.Height * 0.32f);
+            using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(color, (int)(alpha * 0.75))))
+                g.FillRectangle(b, box.Right + (float)(1.0 * s), box.Y + box.Height * 0.32f, (float)(1.7 * s), box.Height * 0.36f);
 
-            if (battery < 0) return;
-            float f = battery / 100f;
-            float iw = (float)Math.Max(0.6, (box.Width - box.Height * 0.5f) * f);
-            RectangleF inner = new RectangleF(box.X + box.Height * 0.25f, box.Y + box.Height * 0.25f, iw, box.Height * 0.5f);
-            int aa = (int)(alpha * (battery <= 20 ? 0.95 : 0.78));
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(aa, 255, 255, 255)))
-                FillRound(g, b, inner, (float)(box.Height * 0.2));
-
-            if (charging)
+            if (battery >= 0)
             {
-                float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 232, 140)))
-                using (GraphicsPath p = new GraphicsPath())
-                {
-                    p.AddPolygon(new PointF[]
-                    {
-                        new PointF(cx + 1.1f*(float)s, cy - 3.0f*(float)s),
-                        new PointF(cx - 1.5f*(float)s, cy + 0.4f*(float)s),
-                        new PointF(cx - 0.2f*(float)s, cy + 0.4f*(float)s),
-                        new PointF(cx - 1.0f*(float)s, cy + 3.0f*(float)s),
-                        new PointF(cx + 1.6f*(float)s, cy - 0.5f*(float)s),
-                        new PointF(cx + 0.3f*(float)s, cy - 0.5f*(float)s)
-                    });
-                    g.FillPath(b, p);
-                }
+                float f = battery / 100f;
+                float iw = (float)Math.Max(1.0, (box.Width - box.Height * 0.5f) * f);
+                RectangleF inner = new RectangleF(box.X + box.Height * 0.25f, box.Y + box.Height * 0.25f, iw, box.Height * 0.5f);
+                Color fillCol = battery <= 20 && !plugged ? M3Theme.AlarmPrimary : color;
+                using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(fillCol, alpha)))
+                    FillRound(g, b, inner, (float)(box.Height * 0.2));
             }
         }
 
-        private void DrawSpeaker(Graphics g, RectangleF box, double s, int alpha, bool mute)
+        private void DrawSpeaker(Graphics g, RectangleF box, double s, int alpha, bool mute, Color color)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
             float u = box.Width / 16f;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
+            using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(color, alpha)))
             using (GraphicsPath p = new GraphicsPath())
             {
                 p.AddPolygon(new PointF[]
@@ -3033,8 +3541,9 @@ namespace DynamicIsland
                 });
                 g.FillPath(b, p);
             }
-            using (Pen pen = new Pen(Color.FromArgb(alpha, 255, 255, 255), 1.45f * (float)s))
+            using (Pen pen = new Pen(M3Theme.WithAlpha(color, alpha), 1.45f * (float)s))
             {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
                 if (mute)
                 {
                     g.DrawLine(pen, cx + 1.6f*u, cy - 3.0f*u, cx + 6.0f*u, cy + 3.0f*u);
@@ -3048,21 +3557,22 @@ namespace DynamicIsland
             }
         }
 
-        private void DrawSun(Graphics g, RectangleF box, double s, int alpha, int value)
+        private void DrawSun(Graphics g, RectangleF box, double s, int alpha, int value, Color color)
         {
             float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
             float u = box.Width / 16f;
-            int dim = (value >= 0 && value < 40) ? (int)(alpha * 0.55) : alpha;
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(dim, 255, 255, 255)))
+            int dim = (value >= 0 && value < 40) ? (int)(alpha * 0.65) : alpha;
+            using (SolidBrush b = new SolidBrush(M3Theme.WithAlpha(color, dim)))
                 g.FillEllipse(b, cx - 3.0f*u, cy - 3.0f*u, 6.0f*u, 6.0f*u);
-            using (Pen pen = new Pen(Color.FromArgb(dim, 255, 255, 255), 1.3f * (float)s))
+            using (Pen pen = new Pen(M3Theme.WithAlpha(color, dim), 1.35f * (float)s))
             {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
                 for (int i = 0; i < 8; i++)
                 {
                     double ang = i * Math.PI / 4;
                     g.DrawLine(pen,
                         cx + (float)(Math.Cos(ang) * 4.6 * u), cy + (float)(Math.Sin(ang) * 4.6 * u),
-                        cx + (float)(Math.Cos(ang) * 6.4 * u), cy + (float)(Math.Sin(ang) * 6.4 * u));
+                        cx + (float)(Math.Cos(ang) * 6.5 * u), cy + (float)(Math.Sin(ang) * 6.5 * u));
                 }
             }
         }
@@ -3145,49 +3655,51 @@ namespace DynamicIsland
             value = 0;
             try
             {
-                Form f = new Form();
-                f.Text = title;
-                f.FormBorderStyle = FormBorderStyle.FixedDialog;
-                f.MaximizeBox = false;
-                f.MinimizeBox = false;
-                f.ShowInTaskbar = false;
-                f.StartPosition = FormStartPosition.CenterScreen;
-                f.ClientSize = new Size(312, 128);
+                using (Form f = new Form())
+                {
+                    f.Text = title;
+                    f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    f.MaximizeBox = false;
+                    f.MinimizeBox = false;
+                    f.ShowInTaskbar = false;
+                    f.StartPosition = FormStartPosition.CenterScreen;
+                    f.ClientSize = new Size(312, 128);
 
-                Label lbl = new Label();
-                lbl.Text = prompt;
-                lbl.Location = new Point(12, 10);
-                lbl.AutoSize = true;
+                    Label lbl = new Label();
+                    lbl.Text = prompt;
+                    lbl.Location = new Point(12, 10);
+                    lbl.AutoSize = true;
 
-                TextBox tb = new TextBox();
-                tb.Text = current.ToString();
-                tb.Location = new Point(12, 38);
-                tb.Width = 288;
+                    TextBox tb = new TextBox();
+                    tb.Text = current.ToString();
+                    tb.Location = new Point(12, 38);
+                    tb.Width = 288;
 
-                Button ok = new Button();
-                ok.Text = "OK";
-                ok.DialogResult = DialogResult.OK;
-                ok.Location = new Point(130, 80);
-                ok.Width = 80;
+                    Button ok = new Button();
+                    ok.Text = "OK";
+                    ok.DialogResult = DialogResult.OK;
+                    ok.Location = new Point(130, 80);
+                    ok.Width = 80;
 
-                Button cancel = new Button();
-                cancel.Text = "Cancel";
-                cancel.DialogResult = DialogResult.Cancel;
-                cancel.Location = new Point(218, 80);
-                cancel.Width = 82;
+                    Button cancel = new Button();
+                    cancel.Text = "Cancel";
+                    cancel.DialogResult = DialogResult.Cancel;
+                    cancel.Location = new Point(218, 80);
+                    cancel.Width = 82;
 
-                f.Controls.Add(lbl);
-                f.Controls.Add(tb);
-                f.Controls.Add(ok);
-                f.Controls.Add(cancel);
-                f.AcceptButton = ok;
-                f.CancelButton = cancel;
+                    f.Controls.Add(lbl);
+                    f.Controls.Add(tb);
+                    f.Controls.Add(ok);
+                    f.Controls.Add(cancel);
+                    f.AcceptButton = ok;
+                    f.CancelButton = cancel;
 
-                if (f.ShowDialog() != DialogResult.OK) return false;
-                if (!int.TryParse(tb.Text.Trim(),
-                    System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture, out value)) return false;
-                return true;
+                    if (f.ShowDialog() != DialogResult.OK) return false;
+                    if (!int.TryParse(tb.Text.Trim(),
+                        System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out value)) return false;
+                    return true;
+                }
             }
             catch { return false; }
         }
@@ -3204,10 +3716,11 @@ namespace DynamicIsland
         private bool lastInside, lastDown;
         private int trayAdded;
         private IntPtr trayIcon;
-        private bool dirty = true;
+        private volatile bool dirty = true;
         private DateTime lastFrame = DateTime.Now;
         private DateTime lastIdlePaint = DateTime.MinValue;
         private Rectangle boxVolume, boxBrightness, boxGlyph, boxToggle;
+        private Rectangle boxPrev, boxPlayPause, boxNext;
         private IntPtr curArrow;
         private MediaMonitor mediaMonitor;
         private ActivityManager activities;
@@ -3221,6 +3734,17 @@ namespace DynamicIsland
         private string lastLanguage = "";
 
         // ------------------------------------------------------- activity intake
+
+        /// <summary>Marshals an incoming pipe command onto the UI thread.</summary>
+        private void OnPipeCommand(string raw)
+        {
+            try
+            {
+                if (!IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate { RunActivityCommand(raw); });
+            }
+            catch { }
+        }
 
         /// <summary>
         /// Parses one command line (from the pipe or the command line) and applies it.
@@ -3276,11 +3800,16 @@ namespace DynamicIsland
                         string what = parts[1].ToLowerInvariant();
                         if (what == "snooze") activities.SnoozeAlarm(TimeSpan.FromMinutes(10));
                         else if (what == "dismiss") activities.DismissAlarm();
+                        else if (what == "now")
+                        {
+                            TimeSpan nowTod = DateTime.Now.TimeOfDay;
+                            activities.RingAlarm(nowTod, parts.Length > 2 ? parts[2] : "Alarm");
+                        }
                         else
                         {
                             TimeSpan at;
                             if (ActivityGrammar.TryTimeOfDay(what, out at))
-                                activities.RingAlarm(at, "Alarm " + what);
+                                activities.ScheduleAlarm(at, parts.Length > 2 ? parts[2] : ("Alarm " + what));
                         }
                         break;
                     }
@@ -3310,8 +3839,11 @@ namespace DynamicIsland
                         double frac = -1;
                         if (parts.Length > 2)
                         {
-                            double.TryParse(parts[2], System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out frac);
+                            double parsed;
+                            if (double.TryParse(parts[2], System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out parsed)
+                                && !double.IsNaN(parsed) && !double.IsInfinity(parsed))
+                                frac = parsed;
                         }
                         activities.DownloadProgress(parts[1], frac, 0, -1);
                     }
@@ -3324,9 +3856,11 @@ namespace DynamicIsland
                 case "charging":
                     if (parts.Length > 1)
                     {
-                        int pc = -1;
-                        int.TryParse(parts[1].TrimEnd('%'), out pc);
-                        if (pc < 0) activities.ClearCharging(); else activities.ShowCharging(pc);
+                        int pc;
+                        bool ok = int.TryParse(parts[1].TrimEnd('%'),
+                            System.Globalization.NumberStyles.Integer,
+                            System.Globalization.CultureInfo.InvariantCulture, out pc);
+                        if (!ok || pc < 0) activities.ClearCharging(); else activities.ShowCharging(Math.Min(100, pc));
                     }
                     break;
 
@@ -3436,6 +3970,20 @@ namespace DynamicIsland
             catch { }
         }
 
+        private void OnDownloadCancelled(string name)
+        {
+            try
+            {
+                if (!IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    activities.Dismiss(ActivityKind.Download);
+                    dirty = true;
+                });
+            }
+            catch { }
+        }
+
         private void OnDeviceEvent(DeviceEvent e)
         {
             try
@@ -3446,7 +3994,7 @@ namespace DynamicIsland
                     string detail = e.Detail;
                     if (e.Battery >= 0)
                         detail = (detail.Length > 0 ? detail + "  " : "") + e.Battery + "%" + (e.Charging ? " charging" : "");
-                    activities.NotifyDevice(e.Name, detail, e.Battery, e.Charging, 9);
+                    activities.NotifyDevice(e.Name, e.Kind, detail, e.Battery, e.Charging, 9);
                     dirty = true;
                 });
             }
@@ -3543,7 +4091,7 @@ namespace DynamicIsland
             activities.Changed += delegate { dirty = true; };
             island.AttachActivities(activities);
 
-            pipe = new ActivityPipe(activities, RunActivityCommand);
+            pipe = new ActivityPipe(activities, OnPipeCommand);
             pipe.Start();
 
             devices = new DeviceWatcher();
@@ -3569,6 +4117,7 @@ namespace DynamicIsland
             // downloads (best effort - see the notes on DownloadWatcher)
             downloads = new DownloadWatcher();
             downloads.Progress += OnDownloadProgress;
+            downloads.Cancelled += OnDownloadCancelled;
             downloads.Start();
 
             // the battery being charged
@@ -3588,14 +4137,16 @@ namespace DynamicIsland
             }
             catch { }
             double ns = Math.Max(1.0, dx / 96.0);
-            if (!force && Math.Abs(ns - scale) < 0.01) return;
+            int screenW;
+            try { screenW = Screen.PrimaryScreen.Bounds.Width; }
+            catch { screenW = (int)Math.Round(Island.CanvasW * ns); }
+            if (!force && Math.Abs(ns - scale) < 0.01 && screenW == canvasW) return;
             scale = ns;
 
             // The window spans the whole screen width so the expanded panel can stretch
             // from corner to corner. It is click-through everywhere except over the pill
             // (see WndProc / WM_NCHITTEST), so it never blocks the apps below it.
-            try { canvasW = Screen.PrimaryScreen.Bounds.Width; }
-            catch { canvasW = (int)Math.Round(Island.CanvasW * scale); }
+            canvasW = screenW;
             canvasH = (int)Math.Round(Island.CanvasH * scale);
             island.ViewW = canvasW / scale;
 
@@ -3662,9 +4213,7 @@ namespace DynamicIsland
         }
 
         /// <summary>
-        /// True when a genuinely full-screen app owns the screen. SHQueryUserNotificationState
-        /// alone is too eager: it reports QUNS_BUSY for ordinary foreground windows, so the
-        /// notification state is only trusted together with a full-screen foreground window.
+        /// True when a genuinely full-screen app owns the primary monitor (where the island lives).
         /// </summary>
         private bool FullScreenAppActive()
         {
@@ -3683,7 +4232,8 @@ namespace DynamicIsland
                 Native.MONITORINFO mi = new Native.MONITORINFO();
                 mi.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
                 if (!Native.GetMonitorInfo(mon, ref mi)) return false;
-                // within a couple of pixels of the whole monitor in both axes
+                if ((mi.dwFlags & Native.MONITORINFOF_PRIMARY) == 0) return false;
+                // within a couple of pixels of the whole primary monitor in both axes
                 return r.Left <= mi.rcMonitor.Left + 2 && r.Top <= mi.rcMonitor.Top + 2
                     && r.Right >= mi.rcMonitor.Right - 2 && r.Bottom >= mi.rcMonitor.Bottom - 2;
             }
@@ -3707,20 +4257,24 @@ namespace DynamicIsland
         {
             try
             {
+                M3Palette pal = M3Theme.FromSeed(M3Theme.ReadSystemAccent());
                 using (Bitmap bmp = new Bitmap(32, 32))
                 {
                     using (Graphics g = Graphics.FromImage(bmp))
                     {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
                         g.Clear(Color.Transparent);
-                        using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 16, 16, 20)))
-                        using (GraphicsPath p = Island.Round(new RectangleF(1, 9, 30, 14), 7))
+                        using (SolidBrush b = new SolidBrush(pal.SurfaceContainer))
+                        using (GraphicsPath p = Island.Round(new RectangleF(1, 8, 30, 16), 8))
                             g.FillPath(b, p);
-                        using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
-                        using (GraphicsPath p = Island.Round(new RectangleF(6, 14, 9, 4), 2))
+                        using (Pen rim = new Pen(pal.OutlineVariant, 1.2f))
+                        using (GraphicsPath p = Island.Round(new RectangleF(1.5f, 8.5f, 29, 15), 7.5f))
+                            g.DrawPath(rim, p);
+                        using (SolidBrush b = new SolidBrush(pal.OnSurface))
+                        using (GraphicsPath p = Island.Round(new RectangleF(6, 13.5f, 10, 5), 2.5f))
                             g.FillPath(b, p);
-                        using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 120, 205, 255)))
-                            g.FillEllipse(b, 19, 13, 6, 6);
+                        using (SolidBrush b = new SolidBrush(pal.Primary))
+                            g.FillEllipse(b, 19.5f, 12.5f, 7f, 7f);
                     }
                     trayIcon = bmp.GetHicon();
                 }
@@ -3739,16 +4293,23 @@ namespace DynamicIsland
 
         private void RemoveTrayIcon()
         {
-            if (trayAdded == 0) return;
-            try
+            if (trayAdded != 0)
             {
-                Native.NOTIFYICONDATA nid = new Native.NOTIFYICONDATA();
-                nid.cbSize = Marshal.SizeOf(typeof(Native.NOTIFYICONDATA));
-                nid.hWnd = hwnd; nid.uID = 1;
-                Native.Shell_NotifyIcon(Native.NIM_DELETE, ref nid);
+                try
+                {
+                    Native.NOTIFYICONDATA nid = new Native.NOTIFYICONDATA();
+                    nid.cbSize = Marshal.SizeOf(typeof(Native.NOTIFYICONDATA));
+                    nid.hWnd = hwnd; nid.uID = 1;
+                    Native.Shell_NotifyIcon(Native.NIM_DELETE, ref nid);
+                }
+                catch { }
+                trayAdded = 0;
             }
-            catch { }
-            trayAdded = 0;
+            if (trayIcon != IntPtr.Zero)
+            {
+                try { Native.DestroyIcon(trayIcon); } catch { }
+                trayIcon = IntPtr.Zero;
+            }
         }
 
         private bool AutoStartEnabled()
@@ -3779,9 +4340,19 @@ namespace DynamicIsland
         {
             if (m.Msg == Native.WM_TRAYICON)
             {
-                int evt = m.LParam.ToInt32() & 0xFFFF;
+                int evt = (int)(m.LParam.ToInt64() & 0xFFFFL);
                 if (evt == Native.WM_RBUTTONUP) { ShowTrayMenu(); return; }
                 if (evt == Native.WM_LBUTTONUP) { Place(); dirty = true; return; }
+            }
+            if (m.Msg == Native.WM_MOUSEWHEEL)
+            {
+                short delta = unchecked((short)((m.WParam.ToInt64() >> 16) & 0xFFFF));
+                if (delta != 0)
+                {
+                    island.OnWheel(delta > 0);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
             }
             if (m.Msg == Native.WM_NCHITTEST)
             {
@@ -3821,7 +4392,7 @@ namespace DynamicIsland
                 }
                 Native.AppendMenu(posMenu, Native.MF_SEPARATOR, 0, null);
                 Native.AppendMenu(posMenu, Native.MF_STRING, IdOffsetCustom, "Custom value...");
-                Native.AppendMenu(menu, Native.MF_POPUP, (int)posMenu, "Position");
+                Native.AppendSubMenu(menu, posMenu, "Position");
 
                 // ---- expanded width presets ----
                 int[] openValues = new int[] { 371, vw / 2, vw * 2 / 3, vw };
@@ -3840,7 +4411,7 @@ namespace DynamicIsland
                 }
                 Native.AppendMenu(openMenu, Native.MF_SEPARATOR, 0, null);
                 Native.AppendMenu(openMenu, Native.MF_STRING, IdOpenCustom, "Custom value...");
-                Native.AppendMenu(menu, Native.MF_POPUP, (int)openMenu, "Expanded width");
+                Native.AppendSubMenu(menu, openMenu, "Expanded width");
 
                 // ---- collapsed width presets ----
                 IntPtr sizeMenu = Native.CreatePopupMenu();
@@ -3853,7 +4424,7 @@ namespace DynamicIsland
                 }
                 Native.AppendMenu(sizeMenu, Native.MF_SEPARATOR, 0, null);
                 Native.AppendMenu(sizeMenu, Native.MF_STRING, IdWidthCustom, "Custom value...");
-                Native.AppendMenu(menu, Native.MF_POPUP, (int)sizeMenu, "Resting width");
+                Native.AppendSubMenu(menu, sizeMenu, "Resting width");
                 Native.AppendMenu(menu, Native.MF_SEPARATOR, 0, null);
 
                 Native.AppendMenu(menu, Native.MF_STRING | (AutoStartEnabled() ? Native.MF_CHECKED : 0),
@@ -3945,17 +4516,16 @@ namespace DynamicIsland
                         break;
                     case IdAbout:
                         Native.MessageBox(hwnd,
-                            "Dynamic Island for Windows 11\n\n" +
+                            "Dynamic Island for Windows 11 (Material You)\n\n" +
                             "HOVER the pill to expand it, then drag the two bars to set\n" +
-                            "volume and screen brightness. Click the speaker to mute.\n\n" +
-                            "RESTING WIDTH - tray menu > Resting width. From a dot (16 px)\n" +
-                            "up to 220 px. The size is stored in settings.ini next to the exe.\n\n" +
-                            "MUSIC - while a track plays the pill shows a disc and the title.\n" +
-                            "  drag the thin bar along the bottom  = seek\n" +
-                            "  click the right third of the pill  = next track\n\n" +
-                            "MICROPHONE - an orange dot appears in the left corner while the\n" +
-                            "microphone is in use. If music is playing too, the dot detaches\n" +
-                            "and floats just to the left of the pill.\n\n" +
+                            "volume and screen brightness. Click the speaker to mute,\n" +
+                            "or scroll the mouse wheel over the pill to adjust volume.\n\n" +
+                            "DYNAMIC COLOR - adapts automatically to your Windows accent\n" +
+                            "color and active album artwork.\n\n" +
+                            "MUSIC - while a track plays the pill shows artwork and title.\n" +
+                            "  drag the bottom progress bar       = seek\n" +
+                            "  click the right side of the pill   = next track\n" +
+                            "  hover the pill                     = Prev / Play-Pause / Next\n\n" +
                             "Right-click the tray icon for options.\n" +
                             "Diagnostics: --selftest, --privacy, --probe-media",
                             "About Dynamic Island", Native.MB_ICONINFORMATION);
@@ -3972,44 +4542,25 @@ namespace DynamicIsland
             Rectangle b = Bounds;
             if (b.Width <= 0) return false;
             int pad = (int)Math.Round(4 * scale);
-            int pw = (int)Math.Round(island.Width * scale);
-            int ph = (int)Math.Round(island.Height * scale);
-            Rectangle pill = new Rectangle(b.Left + (b.Width - pw) / 2 + (int)Math.Round(island.OffsetX * scale) - pad,
-                                           b.Top + (int)Math.Round(Island.TopMarginPx * scale) - pad,
-                                           pw + pad * 2, ph + pad * 2);
-            return pill.Contains(screen);
+            RectangleF pill = island.PillScreenRect(b, scale);
+            Rectangle hit = new Rectangle((int)Math.Floor(pill.X) - pad, (int)Math.Floor(pill.Y) - pad,
+                (int)Math.Ceiling(pill.Width) + pad * 2, (int)Math.Ceiling(pill.Height) + pad * 2);
+            return hit.Contains(screen);
         }
 
         public Rectangle BoxVolume() { return boxVolume; }
         public Rectangle BoxBrightness() { return boxBrightness; }
         public Rectangle BoxGlyph() { return boxGlyph; }
         public Rectangle BoxToggle() { return boxToggle; }
+        public Rectangle BoxPrev() { return boxPrev; }
+        public Rectangle BoxPlayPause() { return boxPlayPause; }
+        public Rectangle BoxNext() { return boxNext; }
 
         private void ComputeBoxes()
         {
-            if (!island.Expanded || island.Height < 120)
-            {
-                boxVolume = boxBrightness = boxGlyph = boxToggle = Rectangle.Empty;
-                return;
-            }
-            Rectangle b = Bounds;
-            double s = scale;
-            int pw = (int)Math.Round(island.Width * s);
-            int pillX = b.Left + (b.Width - pw) / 2 + (int)Math.Round(island.OffsetX * s);
-            int py = b.Top + (int)Math.Round(Island.TopMarginPx * s);
-
-            // the interior content is centred and capped, exactly like DrawPanel:
-            // a shell stretched corner to corner still has a comfortable control area
-            int cw = Math.Min(pw, (int)Math.Round(Island.PanelMaxW * s));
-            int px = pillX + (pw - cw) / 2;
-
-            double pad = 16 * s;
-            int trackX = (int)(px + pad + 28 * s);
-            int trackW = (int)(cw - pad * 2 - 28 * s - 44 * s);
-            boxVolume = new Rectangle(trackX, (int)(py + 127 * s), trackW, (int)(14 * s));
-            boxBrightness = new Rectangle(trackX, (int)(py + 152 * s), trackW, (int)(14 * s));
-            boxGlyph = new Rectangle((int)(px + pad - 3 * s), (int)(py + 123 * s), (int)(26 * s), (int)(26 * s));
-            boxToggle = new Rectangle(px, py, cw, (int)(44 * s));
+            island.ComputePanelBoxes(Bounds, scale,
+                out boxVolume, out boxBrightness, out boxGlyph, out boxToggle,
+                out boxPrev, out boxPlayPause, out boxNext);
         }
 
         public void ApplyCursor(IntPtr cursor)
@@ -4080,7 +4631,7 @@ namespace DynamicIsland
                 }
                 if (!Visible) { Visible = true; Place(); dirty = true; }
 
-                bool repaint = dirty || island.Expanded || island.Dragging
+                bool repaint = dirty || island.Expanded || island.Dragging || island.NeedsContinuousRepaint
                     || (DateTime.Now - lastIdlePaint).TotalMilliseconds > 900;
                 if (repaint)
                 {
@@ -4131,6 +4682,7 @@ namespace DynamicIsland
             RemoveTrayIcon();
             Brightness.Release();
             ReleaseBackBuffer();
+            try { if (island != null) island.Dispose(); } catch { }
             try { if (pipe != null) pipe.Dispose(); } catch { }
             try { if (devices != null) devices.Dispose(); } catch { }
             try { if (languages != null) languages.Dispose(); } catch { }
@@ -4226,7 +4778,7 @@ namespace DynamicIsland
             // Any other argument is an activity command. If an island is already
             // running, forward the line over the named pipe and exit; otherwise start
             // the island and apply the command once it is up.
-            string command = args.Length > 0 ? string.Join(" ", args) : null;
+            string command = args.Length > 0 ? JoinCommandArgs(args) : null;
             if (!string.IsNullOrEmpty(command))
             {
                 if (ActivityPipe.TrySend(command, 700))
@@ -4255,6 +4807,21 @@ namespace DynamicIsland
             return 0;
         }
 
+        private static string JoinCommandArgs(string[] args)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                string a = args[i] ?? "";
+                if (a.Length == 0 || a.IndexOf(' ') >= 0 || a.IndexOf('\t') >= 0 || a.IndexOf('"') >= 0)
+                    sb.Append('"').Append(a.Replace("\"", "")).Append('"');
+                else
+                    sb.Append(a);
+            }
+            return sb.ToString();
+        }
+
         /// <summary>
         /// Diagnostic: runs the language / radio / window watchers and prints what they
         /// see every few seconds. Used to tell "the watcher never fired" apart from
@@ -4276,11 +4843,16 @@ namespace DynamicIsland
 
             AppLaunchWatcher apps = new AppLaunchWatcher();
             apps.Launched += delegate(string n, Bitmap b)
-            { Console.WriteLine("  [APP] " + n + "  icon=" + (b != null)); };
+            {
+                Console.WriteLine("  [APP] " + n + "  icon=" + (b != null));
+                if (b != null) { try { b.Dispose(); } catch { } }
+            };
 
             DownloadWatcher dl = new DownloadWatcher();
             dl.Progress += delegate(string n, double fr, bool done, long got, long total)
             { Console.WriteLine("  [DL] " + n + " frac=" + fr + " done=" + done); };
+            dl.Cancelled += delegate(string n)
+            { Console.WriteLine("  [DL] cancelled: " + n); };
 
             lang.Start();
             radio.Start();
@@ -4290,13 +4862,20 @@ namespace DynamicIsland
             Console.WriteLine("  bluetooth state: " + (RadioWatcher.BluetoothOn() ? "ON" : "OFF"));
             Console.WriteLine("  wi-fi state    : " + (RadioWatcher.WifiOn() ? "ON" : "OFF"));
 
-            for (int i = 0; i < 40; i++)
+            // Pump WinForms messages so the watchers' Timers actually fire during --watch
+            DateTime end = DateTime.Now.AddSeconds(40);
+            DateTime nextPrint = DateTime.Now.AddSeconds(3);
+            while (DateTime.Now < end)
             {
-                System.Threading.Thread.Sleep(1000);
-                if (i % 3 == 2)
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(25);
+                if (DateTime.Now >= nextPrint)
+                {
+                    nextPrint = DateTime.Now.AddSeconds(3);
                     Console.WriteLine("  ... layout=" + LanguageWatcher.CurrentLabel()
                         + " bt=" + (RadioWatcher.BluetoothOn() ? "ON" : "OFF")
                         + " wifi=" + (RadioWatcher.WifiOn() ? "ON" : "OFF"));
+                }
             }
             lang.Dispose(); radio.Dispose(); apps.Dispose(); dl.Dispose();
             Console.WriteLine("WATCH DONE");
@@ -4440,26 +5019,27 @@ namespace DynamicIsland
                                    "act-charge", "act-charge-badge", "act-charge-mic", "act-charge-device-mic",
                                    "band-charge", "band-mic", "band-charge-lang", "band-wifi",
                                    "band-download", "band-three", "flat-charge-mic", "flat-lang",
-                                   "flat-idle", "expanded-wide" };
+                                   "flat-idle", "expanded-wide", "expanded-media" };
 
-                for (int mode = 0; mode < 42; mode++)
+                for (int mode = 0; mode < names.Length; mode++)
                 {
-                    Island island = new Island(null);
+                    using (Island island = new Island(null))
+                    {
                     island.ApplySettings(new Settings());     // default 62 px resting width
                     island.SetSystemState(0.62f, false, 78, 84, false);
-                    if (mode == 0) island.PoseGeometry(62, 37);                   // plain black pill
-                    if (mode == 1) island.PoseGeometry(16, 37);                   // dot
+                    if (mode == 0) island.PoseGeometry(62, 38);                   // resting pill
+                    if (mode == 1) island.PoseGeometry(16, 38);                   // dot
                     if (mode == 2) island.Pose(true, false, 1.7);                 // expanded panel
                     if (mode == 3) island.Pose(false, true, 1.7);                 // volume hud
-                    if (mode == 4) { island.PosePrivacy(false, true, "Discord"); island.PoseGeometry(127, 37); }
-                    if (mode == 5) { island.PoseMedia("Midnight City", "M83"); island.PoseGeometry(300, 37); }
+                    if (mode == 4) { island.PosePrivacy(false, true, "Discord"); island.PoseGeometry(127, 38); }
+                    if (mode == 5) { island.PoseMedia("Midnight City", "M83"); island.PoseGeometry(310, 38); }
                     if (mode == 7)
                     {
                         island.PoseMedia("Midnight City", "M83");
                         island.PosePrivacy(false, true, "Discord");
-                        island.PoseGeometry(300, 37);
+                        island.PoseGeometry(310, 38);
                     }
-                    if (mode >= 8)
+                    if (mode >= 8 && mode < 42)
                     {
                         // live activities, posed through the real manager
                         ActivityManager mgr = new ActivityManager();
@@ -4468,7 +5048,7 @@ namespace DynamicIsland
                         if (mode == 9) { mgr.StartTimer(TimeSpan.FromMinutes(25), "Focus"); PoseActivity(island, mgr, new TimeSpan(0, 6, 30)); }
                         if (mode == 10) { mgr.RingAlarm(new TimeSpan(7, 30, 0), "Alarm 07:30"); mgr.Update(0); PoseActivity(island, mgr, TimeSpan.Zero); }
                         if (mode == 11) { mgr.Notify("Build finished", "3 tests failed", 9); PoseActivity(island, mgr, TimeSpan.Zero); }
-                        if (mode == 12) { mgr.NotifyDevice("WH-1000XM4", "Sony  82%", 82, false, 9); PoseActivity(island, mgr, TimeSpan.Zero); }
+                        if (mode == 12) { mgr.NotifyDevice("WH-1000XM4", "Bluetooth", "Sony  82%", 82, false, 9); PoseActivity(island, mgr, TimeSpan.Zero); }
                         if (mode == 13) { mgr.StartTimer(TimeSpan.FromMinutes(25), "Focus"); PoseActivity(island, mgr, new TimeSpan(0, 6, 30)); }
                         if (mode == 14)
                         {
@@ -4478,10 +5058,10 @@ namespace DynamicIsland
                             PoseActivity(island, mgr, TimeSpan.FromMinutes(1));
                         }
                         if (mode == 15) { mgr.RingAlarm(new TimeSpan(7, 30, 0), "Alarm 07:30"); PoseActivity(island, mgr, TimeSpan.Zero); }
-                        if (mode == 16) { island.PoseLocked(true); island.PoseGeometry(127, 37); }
+                        if (mode == 16) { island.PoseLocked(true); island.PoseGeometry(127, 38); }
                         if (mode == 17)
                         {
-                            mgr.NotifyDevice("Bluetooth", "Jabra Elite 85h  64%", 64, false, 9);
+                            mgr.NotifyDevice("Jabra Elite 85h", "Bluetooth", "Jabra  64%", 64, false, 9);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                         }
                         if (mode == 20) { mgr.ShowLanguage("rus", 30); PoseActivity(island, mgr, TimeSpan.Zero); }
@@ -4496,7 +5076,7 @@ namespace DynamicIsland
                         if (mode == 29)
                         {
                             mgr.ShowCharging(64);
-                            mgr.NotifyDevice("Jabra Elite 85h", "Jabra", 64, false, 30);
+                            mgr.NotifyDevice("Jabra Elite 85h", "Bluetooth", "Jabra", 64, false, 30);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                             island.PoseChargeOnly(true, "64%");
                         }
@@ -4512,7 +5092,7 @@ namespace DynamicIsland
                             mgr.ShowCharging(72);
                             island.PosePrivacy(false, true, "Discord");
                             island.PoseChargeOnly(true, "72%");
-                            mgr.NotifyDevice("Jabra Elite 85h", "Jabra", 72, false, 30);
+                            mgr.NotifyDevice("Jabra Elite 85h", "Bluetooth", "Jabra", 72, false, 30);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                         }
                         if (mode == 32) { island.PoseChargeOnly(true, ""); PoseActivity(island, mgr, TimeSpan.Zero); }
@@ -4525,7 +5105,7 @@ namespace DynamicIsland
                             mgr.ShowCharging(70);
                             island.PoseChargeOnly(true, "");
                             island.PosePrivacy(false, true, "Discord");
-                            mgr.NotifyDevice("Jabra Elite 85h", "Jabra", 70, false, 30);
+                            mgr.NotifyDevice("Jabra Elite 85h", "Bluetooth", "Jabra", 70, false, 30);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                         }
                         if (mode == 38)
@@ -4533,7 +5113,7 @@ namespace DynamicIsland
                             island.PoseFullscreen(true);
                             island.PoseChargeOnly(true, "");
                             island.PosePrivacy(false, true, "Discord");
-                            mgr.NotifyDevice("Jabra Elite 85h", "Jabra", 70, false, 30);
+                            mgr.NotifyDevice("Jabra Elite 85h", "Bluetooth", "Jabra", 70, false, 30);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                             island.PoseFlat();
                         }
@@ -4553,8 +5133,6 @@ namespace DynamicIsland
                         }
                         if (mode == 41)
                         {
-                            // the shell stretched almost corner to corner, while the guts
-                            // stay at their comfortable width, centred inside
                             island.ViewW = 1400;
                             Settings wide = new Settings();
                             wide.OpenWidth = 1400;
@@ -4569,30 +5147,33 @@ namespace DynamicIsland
                         }
                         if (mode == 18)
                         {
-                            mgr.NotifyDevice("Xbox Wireless Controller", "Microsoft", -1, false, 9);
+                            mgr.NotifyDevice("Xbox Wireless Controller", "Bluetooth", "Microsoft", -1, false, 9);
                             PoseActivity(island, mgr, TimeSpan.Zero);
                         }
                     }
-                    if (mode == 6)
+                    if (mode == 6 || mode == 42)
                     {
-                        // An unmistakable test image, written as PNG bytes and then read
-                        // back through the same decode path a WinRT thumbnail uses.
                         string art = System.IO.Path.Combine(folder, "_art_source.png");
                         using (Bitmap probe = new Bitmap(256, 256))
                         {
                             using (Graphics pg = Graphics.FromImage(probe))
                             {
                                 pg.SmoothingMode = SmoothingMode.AntiAlias;
-                                pg.Clear(Color.FromArgb(255, 20, 140, 90));
-                                using (SolidBrush br = new SolidBrush(Color.FromArgb(255, 250, 230, 40)))
-                                    pg.FillEllipse(br, 28, 28, 200, 200);
-                                using (SolidBrush br = new SolidBrush(Color.FromArgb(255, 200, 20, 60)))
-                                    pg.FillRectangle(br, 96, 96, 64, 64);
+                                using (LinearGradientBrush bg = new LinearGradientBrush(
+                                    new Rectangle(0, 0, 256, 256),
+                                    Color.FromArgb(255, 24, 152, 118),
+                                    Color.FromArgb(255, 16, 78, 128), 45f))
+                                    pg.FillRectangle(bg, 0, 0, 256, 256);
+                                using (SolidBrush br = new SolidBrush(Color.FromArgb(230, 252, 212, 72)))
+                                    pg.FillEllipse(br, 44, 44, 168, 168);
+                                using (SolidBrush br = new SolidBrush(Color.FromArgb(230, 224, 52, 92)))
+                                    pg.FillEllipse(br, 96, 96, 64, 64);
                             }
                             probe.Save(art, ImageFormat.Png);
                         }
                         island.PoseMedia("Midnight City", "M83", art);
-                        island.PoseGeometry(300, 37);
+                        if (mode == 6) island.PoseGeometry(310, 38);
+                        else island.Pose(true, false, 1.7);
                     }
 
                     int w = (int)Math.Round(island.ViewW * scale);
@@ -4637,6 +5218,7 @@ namespace DynamicIsland
                         string path = System.IO.Path.Combine(folder, names[mode] + ".png");
                         canvas.Save(path, ImageFormat.Png);
                         Console.WriteLine("wrote " + path + "  (" + island.Width + " x " + island.Height + " dp)");
+                    }
                     }
                 }
                 Console.WriteLine("SNAPSHOT OK");

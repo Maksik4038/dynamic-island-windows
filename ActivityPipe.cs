@@ -46,11 +46,16 @@ namespace DynamicIsland
                 string[] parts = s.Split(':');
                 if (parts.Length < 2 || parts.Length > 3) return false;
                 int h, m, sec = 0;
-                if (!int.TryParse(parts[0], out h)) return false;
-                if (!int.TryParse(parts[1], out m)) return false;
-                if (parts.Length == 3 && !int.TryParse(parts[2], out sec)) return false;
-                value = new TimeSpan(h, m, sec);
-                return value > TimeSpan.Zero;
+                if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out h)) return false;
+                if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out m)) return false;
+                if (parts.Length == 3 && !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out sec)) return false;
+                if (h < 0 || m < 0 || sec < 0 || h > 9999) return false;
+                try
+                {
+                    value = new TimeSpan(h, m, sec);
+                    return value > TimeSpan.Zero;
+                }
+                catch (OverflowException) { return false; }
             }
 
             // sequences like 1h30m or 45s or 10
@@ -63,8 +68,9 @@ namespace DynamicIsland
                 while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '.')) i++;
                 if (i == start) return false;
                 double n;
-                if (!double.TryParse(s.Substring(start, i - start), NumberStyles.Float,
+                if (!double.TryParse(s.Substring(start, i - start), NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out n)) return false;
+                if (double.IsNaN(n) || double.IsInfinity(n) || n < 0) return false;
                 char unit = i < s.Length ? s[i] : 's';
                 if (char.IsLetter(unit)) i++;
                 switch (unit)
@@ -76,9 +82,14 @@ namespace DynamicIsland
                 }
                 any = true;
             }
-            if (!any || total <= 0) return false;
-            value = TimeSpan.FromSeconds(total);
-            return true;
+            if (!any || total <= 0 || double.IsNaN(total) || double.IsInfinity(total) || total > 86400.0 * 365.0)
+                return false;
+            try
+            {
+                value = TimeSpan.FromSeconds(total);
+                return value > TimeSpan.Zero;
+            }
+            catch (OverflowException) { return false; }
         }
 
         /// <summary>Parses "7:30" or "07:30:15" into a time of day.</summary>
@@ -89,9 +100,9 @@ namespace DynamicIsland
             string[] parts = text.Trim().Split(':');
             if (parts.Length < 2 || parts.Length > 3) return false;
             int h, m, s = 0;
-            if (!int.TryParse(parts[0], out h)) return false;
-            if (!int.TryParse(parts[1], out m)) return false;
-            if (parts.Length == 3 && !int.TryParse(parts[2], out s)) return false;
+            if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out h)) return false;
+            if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out m)) return false;
+            if (parts.Length == 3 && !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out s)) return false;
             if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return false;
             value = new TimeSpan(h, m, s);
             return true;
@@ -111,20 +122,22 @@ namespace DynamicIsland
     {
         public const string PipeName = "DynamicIsland.Activity";
 
-        private readonly ActivityManager activities;
-        private readonly Action<string> sink;        // called on the UI thread with a raw line
+        private readonly Action<string> sink;        // called with a raw line; caller marshals to UI
+        private readonly ManualResetEvent stopEvent = new ManualResetEvent(false);
+        private readonly object serverGate = new object();
+        private NamedPipeServerStream activeServer;
         private Thread thread;
         private volatile bool running;
 
         public ActivityPipe(ActivityManager manager, Action<string> uiSink)
         {
-            activities = manager;
             sink = uiSink;
         }
 
         public void Start()
         {
             running = true;
+            stopEvent.Reset();
             thread = new Thread(Loop);
             thread.IsBackground = true;
             thread.Name = "ActivityPipe";
@@ -133,22 +146,28 @@ namespace DynamicIsland
 
         private void Loop()
         {
+            WaitHandle[] waits = new WaitHandle[2];
+            waits[0] = stopEvent;
+
             while (running)
             {
                 NamedPipeServerStream server = null;
                 try
                 {
                     server = new NamedPipeServerStream(PipeName, PipeDirection.InOut,
-                        4, PipeTransmissionMode.Byte, PipeOptions.None);
-                    server.WaitForConnection();
+                        4, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    lock (serverGate) activeServer = server;
 
-                    string line;
-                    using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 1024, true))
-                        line = reader.ReadLine();
+                    IAsyncResult connAr = server.BeginWaitForConnection(null, null);
+                    waits[1] = connAr.AsyncWaitHandle;
+                    int idx = WaitHandle.WaitAny(waits);
+                    if (idx == 0 || !running) break;
+                    server.EndWaitForConnection(connAr);
 
+                    string line = ReadLineWithTimeout(server, 2000);
                     if (!string.IsNullOrEmpty(line))
                     {
-                        // hand off to the UI thread; reply immediately
+                        // hand off to the caller (which marshals to the UI thread); reply immediately
                         Action<string> h = sink;
                         if (h != null) { try { h(line.Trim()); } catch { } }
                         try
@@ -160,11 +179,51 @@ namespace DynamicIsland
                         catch { }
                     }
                 }
-                catch { Thread.Sleep(200); }
+                catch
+                {
+                    if (!running) break;
+                    stopEvent.WaitOne(200);
+                }
                 finally
                 {
+                    lock (serverGate) { if (ReferenceEquals(activeServer, server)) activeServer = null; }
                     try { if (server != null) server.Dispose(); } catch { }
                 }
+            }
+        }
+
+        private string ReadLineWithTimeout(NamedPipeServerStream server, int timeoutMs)
+        {
+            byte[] buf = new byte[1024];
+            using (MemoryStream ms = new MemoryStream())
+            {
+                DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+                WaitHandle[] waits = new WaitHandle[2];
+                waits[0] = stopEvent;
+
+                while (running && ms.Length < 4096)
+                {
+                    int left = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                    if (left <= 0) break;
+
+                    IAsyncResult ar = server.BeginRead(buf, 0, buf.Length, null, null);
+                    waits[1] = ar.AsyncWaitHandle;
+                    int idx = WaitHandle.WaitAny(waits, left);
+                    if (idx != 1) break;
+
+                    int n = server.EndRead(ar);
+                    if (n <= 0) break;
+
+                    int nl = Array.IndexOf<byte>(buf, (byte)'\n', 0, n);
+                    if (nl >= 0)
+                    {
+                        ms.Write(buf, 0, nl);
+                        break;
+                    }
+                    ms.Write(buf, 0, n);
+                }
+                if (ms.Length == 0) return null;
+                return Encoding.UTF8.GetString(ms.ToArray()).TrimEnd('\r');
             }
         }
 
@@ -183,7 +242,7 @@ namespace DynamicIsland
                     client.Write(data, 0, data.Length);
                     client.Flush();
                     // read the acknowledgement so the server finishes the exchange
-                    client.ReadTimeout = timeoutMs;
+                    try { client.ReadTimeout = timeoutMs; } catch { }
                     byte[] buf = new byte[16];
                     try { client.Read(buf, 0, buf.Length); } catch { }
                     return true;
@@ -195,7 +254,12 @@ namespace DynamicIsland
         public void Dispose()
         {
             running = false;
-            try { if (thread != null) thread.Join(300); } catch { }
+            try { stopEvent.Set(); } catch { }
+            NamedPipeServerStream s;
+            lock (serverGate) { s = activeServer; activeServer = null; }
+            try { if (s != null) s.Dispose(); } catch { }
+            try { if (thread != null) thread.Join(500); } catch { }
+            try { stopEvent.Close(); } catch { }
         }
     }
 }

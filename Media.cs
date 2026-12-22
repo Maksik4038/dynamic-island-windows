@@ -39,7 +39,9 @@ namespace DynamicIsland
         public string Error = "";
         public long PositionMs = -1;
         public long DurationMs = -1;
-        public Bitmap Artwork;        // owned by the caller; dispose when replacing
+        public string ArtworkKey = "";
+        public byte[] ArtworkBytes;   // encoded image bytes (thread-safe, decoded on UI thread)
+        public Bitmap Artwork;        // optional pre-decoded bitmap (e.g. snapshot mode)
 
         public bool HasTrack { get { return Playing && Title.Length > 0; } }
 
@@ -48,6 +50,9 @@ namespace DynamicIsland
             Playing = false;
             Title = ""; Artist = ""; Album = "";
             PositionMs = -1; DurationMs = -1;
+            ArtworkKey = "";
+            ArtworkBytes = null;
+            Artwork = null;
         }
     }
 
@@ -65,10 +70,10 @@ namespace DynamicIsland
         private bool initOk;
         private string initError = "";
 
-        // Artwork is decoded at most once per track; re-decoding every poll would
-        // waste CPU and allocate needlessly.
+        // Artwork bytes are fetched at most once per track key and decoded on the UI
+        // thread, eliminating cross-thread GDI+ access and use-after-dispose races.
         private string cachedArtKey = "";
-        private Bitmap cachedArt;
+        private byte[] cachedArtBytes;
 
         public string Name { get { return "smtc"; } }
 
@@ -89,6 +94,19 @@ namespace DynamicIsland
                 {
                     try { o.AsTask().Wait(3000); } catch { }
                 });
+            }
+            catch { }
+        }
+
+        /// <summary>Toggles play / pause on the current session.</summary>
+        public void TogglePlayPause()
+        {
+            if (!Initialize()) return;
+            try
+            {
+                GlobalSystemMediaTransportControlsSession s = manager.GetCurrentSession();
+                if (s == null) return;
+                RunAsync(delegate { return s.TryTogglePlayPauseAsync(); });
             }
             catch { }
         }
@@ -140,10 +158,11 @@ namespace DynamicIsland
             initTried = true;
             try
             {
-                manager = GlobalSystemMediaTransportControlsSessionManager.RequestAsync()
-                    .AsTask().Result;
+                var task = GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask();
+                if (task.Wait(2500))
+                    manager = task.Result;
                 initOk = manager != null;
-                if (!initOk) initError = "manager was null";
+                if (!initOk) initError = "manager was null or timed out";
             }
             catch (Exception ex)
             {
@@ -179,6 +198,13 @@ namespace DynamicIsland
                 }
                 catch { }
 
+                into.Playing = status == 4;
+                if (!into.Playing)
+                {
+                    into.Clear();
+                    return true;
+                }
+
                 // timeline gives position/duration for a progress display
                 try
                 {
@@ -194,7 +220,8 @@ namespace DynamicIsland
                 GlobalSystemMediaTransportControlsSessionMediaProperties props = null;
                 try
                 {
-                    props = session.TryGetMediaPropertiesAsync().AsTask().Result;
+                    var propTask = session.TryGetMediaPropertiesAsync().AsTask();
+                    if (propTask.Wait(1500)) props = propTask.Result;
                 }
                 catch { }
 
@@ -207,12 +234,20 @@ namespace DynamicIsland
                     {
                         try { into.Artist = props.AlbumArtist ?? ""; } catch { }
                     }
-                    into.Artwork = ArtworkFor(props, into.Title, into.Artist);
                 }
 
-                into.Playing = status == 4;
-                if (!into.Playing) into.Clear();
-                if (into.Playing && into.Title.Length == 0) into.Playing = false;
+                if (into.Title.Length == 0)
+                {
+                    into.Clear();
+                    return true;
+                }
+
+                if (props != null)
+                {
+                    string key = (into.Title ?? "") + "\u0001" + (into.Artist ?? "");
+                    into.ArtworkKey = key;
+                    into.ArtworkBytes = ArtworkBytesFor(props, key);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -224,19 +259,16 @@ namespace DynamicIsland
 
         // ------------------------------------------------------------- artwork
         /// <summary>
-        /// Returns the artwork for the given track key, decoding it only when the key
-        /// changes. The returned Bitmap is shared: callers must not dispose it.
+        /// Returns encoded artwork bytes for the given track key, fetching from WinRT
+        /// only when the track key changes. Clears stale art when a new track has none.
         /// </summary>
-        private Bitmap ArtworkFor(GlobalSystemMediaTransportControlsSessionMediaProperties props, string title, string artist)
+        private byte[] ArtworkBytesFor(GlobalSystemMediaTransportControlsSessionMediaProperties props, string key)
         {
-            string key = (title ?? "") + "\u0001" + (artist ?? "");
-            if (key == cachedArtKey) return cachedArt;
+            if (key == cachedArtKey) return cachedArtBytes;
 
-            Bitmap decoded = ReadArtwork(props);
-            if (decoded == null) return null;      // MediaMonitor keeps the previous one
             cachedArtKey = key;
-            cachedArt = decoded;
-            return cachedArt;
+            cachedArtBytes = ReadArtworkBytes(props);
+            return cachedArtBytes;
         }
 
         [ComImport, Guid("905A0FEF-BC53-11DF-8C49-001E4FC686DA"),
@@ -247,39 +279,45 @@ namespace DynamicIsland
         }
 
         /// <summary>
-        /// Pulls the thumbnail stream and decodes it to a Bitmap. Returns null when
+        /// Pulls the thumbnail stream into a raw byte buffer. Returns null when
         /// the session has no artwork, which is normal for streams and radio.
         /// </summary>
-        private static Bitmap ReadArtwork(GlobalSystemMediaTransportControlsSessionMediaProperties props)
+        private static byte[] ReadArtworkBytes(GlobalSystemMediaTransportControlsSessionMediaProperties props)
         {
             try
             {
                 IRandomAccessStreamReference reference = props.Thumbnail;
                 if (reference == null) return null;
 
-                using (IRandomAccessStreamWithContentType stream = reference.OpenReadAsync().AsTask().Result)
+                var openTask = reference.OpenReadAsync().AsTask();
+                if (!openTask.Wait(1500)) return null;
+                using (IRandomAccessStreamWithContentType stream = openTask.Result)
                 {
                     if (stream == null) return null;
-                    uint size = (uint)stream.Size;
-                    if (size == 0 || size > 12 * 1024 * 1024) return null;   // sanity bound
+                    ulong rawSize = stream.Size;
+                    if (rawSize == 0 || rawSize > 12UL * 1024UL * 1024UL) return null;   // sanity bound
+                    uint size = (uint)rawSize;
 
                     byte[] bytes = new byte[size];
                     using (IInputStream input = stream.GetInputStreamAt(0))
                     {
                         IBuffer buffer = new Windows.Storage.Streams.Buffer(size);
-                        buffer = input.ReadAsync(buffer, size, InputStreamOptions.None).AsTask().Result;
-                        if (buffer.Length == 0) return null;
+                        var readTask = input.ReadAsync(buffer, size, InputStreamOptions.None).AsTask();
+                        if (!readTask.Wait(1500)) return null;
+                        buffer = readTask.Result;
+                        if (buffer == null || buffer.Length == 0) return null;
 
                         IntPtr raw;
                         if (((IBufferByteAccess)buffer).Buffer(out raw) != 0 || raw == IntPtr.Zero) return null;
-                        Marshal.Copy(raw, bytes, 0, (int)buffer.Length);
-                    }
-
-                    using (MemoryStream ms = new MemoryStream(bytes))
-                    using (Bitmap decoded = new Bitmap(ms))
-                    {
-                        // GDI+ keeps the stream alive lazily; clone so the stream can close
-                        return new Bitmap(decoded);
+                        int count = (int)Math.Min((uint)bytes.Length, buffer.Length);
+                        Marshal.Copy(raw, bytes, 0, count);
+                        if (count < bytes.Length)
+                        {
+                            byte[] trimmed = new byte[count];
+                            Array.Copy(bytes, trimmed, count);
+                            return trimmed;
+                        }
+                        return bytes;
                     }
                 }
             }
@@ -450,19 +488,25 @@ namespace DynamicIsland
             }
         }
 
-        /// <summary>Keeps the previous artwork when the new read has none.</summary>
+        /// <summary>Replaces current media state cleanly without touching GDI bitmaps owned by the UI.</summary>
         private void Adopt(MediaState s)
         {
-            if (s.Artwork == null && State.Artwork != null && s.Playing && s.Title == State.Title)
-                s.Artwork = State.Artwork;
-            else if (s.Artwork != null && State.Artwork != null && !ReferenceEquals(s.Artwork, State.Artwork))
+            if (s.ArtworkBytes == null && State.ArtworkBytes != null && s.Playing &&
+                !string.IsNullOrEmpty(s.ArtworkKey) && s.ArtworkKey == State.ArtworkKey)
             {
-                try { State.Artwork.Dispose(); } catch { }
+                s.ArtworkBytes = State.ArtworkBytes;
             }
             State = s;
         }
 
         // ---- playback commands, forwarded to whichever source is active ----
+
+        public void TogglePlayPause()
+        {
+            SmtcSource smtc = active as SmtcSource;
+            if (smtc == null) return;
+            smtc.TogglePlayPause();
+        }
 
         public void SkipNext()
         {

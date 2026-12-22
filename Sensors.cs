@@ -210,6 +210,8 @@ namespace DynamicIsland
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr h, int i);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern IntPtr GetWindowLongPtr32(IntPtr h, int i);
+        [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr64(IntPtr h, int i);
+        [DllImport("user32.dll", EntryPoint = "GetClassLongW")] private static extern IntPtr GetClassLongPtr32(IntPtr h, int i);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -273,6 +275,15 @@ namespace DynamicIsland
                 // A 32-bit process must use the 32-bit entry point; picking by the running
                 // bitness keeps this correct either way.
                 return IntPtr.Size == 8 ? GetWindowLongPtr64(h, which) : GetWindowLongPtr32(h, which);
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        private static IntPtr ClassLongOf(IntPtr h, int which)
+        {
+            try
+            {
+                return IntPtr.Size == 8 ? GetClassLongPtr64(h, which) : GetClassLongPtr32(h, which);
             }
             catch { return IntPtr.Zero; }
         }
@@ -411,6 +422,7 @@ namespace DynamicIsland
             try
             {
                 List<KeyValuePair<IntPtr, string>> fresh = new List<KeyValuePair<IntPtr, string>>();
+                HashSet<IntPtr> alive = new HashSet<IntPtr>();
                 IntPtr shell = GetShellWindow();
                 IntPtr desktop = GetDesktopWindow();
                 uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
@@ -419,6 +431,7 @@ namespace DynamicIsland
                 {
                     try
                     {
+                        alive.Add(h);
                         // only a window seen for the first time can be "just opened"
                         if (known.Contains(h)) return true;
                         known.Add(h);
@@ -437,6 +450,10 @@ namespace DynamicIsland
                     return true;
                 }, IntPtr.Zero);
 
+                // forget closed windows so reused HWNDs can be announced again
+                if (alive.Count > 0) known.IntersectWith(alive);
+
+                DateTime now = DateTime.Now;
                 foreach (KeyValuePair<IntPtr, string> kv in fresh)
                 {
                     uint pid;
@@ -450,8 +467,15 @@ namespace DynamicIsland
                     lock (announced)
                     {
                         DateTime last;
-                        if (announced.TryGetValue(name, out last) && (DateTime.Now - last).TotalSeconds < 5) continue;
-                        announced[name] = DateTime.Now;
+                        if (announced.TryGetValue(name, out last) && (now - last).TotalSeconds < 5) continue;
+                        announced[name] = now;
+                        if (announced.Count > 64)
+                        {
+                            List<string> stale = new List<string>();
+                            foreach (KeyValuePair<string, DateTime> a in announced)
+                                if ((now - a.Value).TotalSeconds > 60) stale.Add(a.Key);
+                            foreach (string k in stale) announced.Remove(k);
+                        }
                     }
 
                     Bitmap icon = IconFor(kv.Key, exe);
@@ -644,8 +668,8 @@ namespace DynamicIsland
             // 2. the window class icon
             if (bmp == null)
             {
-                src = StyleOf(hwnd, GCLP_HICON);
-                if (src == IntPtr.Zero) src = StyleOf(hwnd, GCLP_HICONSM);
+                src = ClassLongOf(hwnd, GCLP_HICON);
+                if (src == IntPtr.Zero) src = ClassLongOf(hwnd, GCLP_HICONSM);
                 if (src != IntPtr.Zero) bmp = FromHandle(src);
             }
 
@@ -729,32 +753,39 @@ namespace DynamicIsland
     }
 
     // ------------------------------------------------------------ radio state
-    /// <summary>Reports Bluetooth and Wi-Fi being switched on or off.</summary>
+    /// <summary>Reports Bluetooth and Wi-Fi being switched on or off. Polled on a background thread.</summary>
     internal sealed class RadioWatcher : IDisposable
     {
-        public event Action<string, bool> Changed;      // ("bluetooth"|"wi-fi", on)
+        public event Action<string, bool> Changed;      // ("bluetooth"|"wi-fi", on) - raised on worker thread
 
         private bool? btOn;
         private bool? wifiOn;
-        private System.Windows.Forms.Timer timer;
+        private bool seeded;
+        private int polling;
+        private volatile bool disposed;
+        private System.Threading.Timer timer;
 
         public void Start()
         {
-            // seed with the real state so only changes are announced
-            RadioState s = Read();
-            btOn = s.Bluetooth;
-            wifiOn = s.Wifi;
-            timer = new System.Windows.Forms.Timer();
-            timer.Interval = 1200;
-            timer.Tick += delegate { Poll(); };
-            timer.Start();
+            disposed = false;
+            // seed and poll on a ThreadPool timer so WinRT radio calls never stall the UI thread
+            timer = new System.Threading.Timer(delegate { Poll(); }, null, 0, 1200);
         }
 
         private void Poll()
         {
+            if (disposed) return;
+            if (System.Threading.Interlocked.CompareExchange(ref polling, 1, 0) != 0) return;
             try
             {
                 RadioState s = Read();
+                if (!seeded)
+                {
+                    seeded = true;
+                    btOn = s.Bluetooth;
+                    wifiOn = s.Wifi;
+                    return;
+                }
                 if (btOn.HasValue && s.Bluetooth.HasValue && s.Bluetooth.Value != btOn.Value)
                     Fire("bluetooth", s.Bluetooth.Value);
                 if (s.Bluetooth.HasValue) btOn = s.Bluetooth;
@@ -764,10 +795,12 @@ namespace DynamicIsland
                 if (s.Wifi.HasValue) wifiOn = s.Wifi;
             }
             catch { }
+            finally { System.Threading.Interlocked.Exchange(ref polling, 0); }
         }
 
         private void Fire(string what, bool on)
         {
+            if (disposed) return;
             Action<string, bool> c = Changed;
             if (c != null) { try { c(what, on); } catch { } }
         }
@@ -845,7 +878,8 @@ namespace DynamicIsland
 
         public void Dispose()
         {
-            try { if (timer != null) { timer.Stop(); timer.Dispose(); } } catch { }
+            disposed = true;
+            try { if (timer != null) { timer.Dispose(); timer = null; } } catch { }
         }
     }
     // ------------------------------------------------------------ downloads
@@ -866,6 +900,11 @@ namespace DynamicIsland
     internal sealed class DownloadWatcher : IDisposable
     {
         public event Action<string, double, bool, long, long> Progress;  // name, 0..1, done, got, total
+        public event Action<string> Cancelled;                           // partial vanished without final file
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetKnownFolderPath(ref Guid rfid, uint flags, IntPtr token, out IntPtr pszPath);
+        private static Guid FolderDownloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
 
         private static readonly string[] PartialExt = {
             ".crdownload", ".part", ".partial", ".download", ".opdownload", ".!ut", ".tmp"
@@ -891,6 +930,21 @@ namespace DynamicIsland
         {
             get
             {
+                IntPtr ptr = IntPtr.Zero;
+                try
+                {
+                    Guid g = FolderDownloads;
+                    if (SHGetKnownFolderPath(ref g, 0, IntPtr.Zero, out ptr) == 0 && ptr != IntPtr.Zero)
+                    {
+                        string known = Marshal.PtrToStringUni(ptr);
+                        if (!string.IsNullOrEmpty(known)) return known;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (ptr != IntPtr.Zero) { try { Marshal.FreeCoTaskMem(ptr); } catch { } }
+                }
                 try { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); }
                 catch { return ""; }
             }
@@ -977,9 +1031,9 @@ namespace DynamicIsland
                     }
                 }
 
-                // A partial that vanished means the transfer ended - that is the completion
-                // signal. The finished file itself is NOT enough: a fresh partial appearing
-                // next to it would otherwise be reported as "downloaded" first.
+                // A partial that vanished means the transfer ended. Check that the final
+                // file actually exists on disk so cancelled/deleted downloads are not
+                // misreported as completed.
                 List<string> gone = new List<string>();
                 foreach (KeyValuePair<string, Tracked> kv in growing)
                     if (!seen.Contains(kv.Key)) gone.Add(kv.Key);
@@ -990,15 +1044,30 @@ namespace DynamicIsland
                     growing.Remove(key);
 
                     string plain = DisplayName(tr.Path);
+                    string finalPath = Path.Combine(dir, plain);
                     long finalSize = 0;
-                    try { finalSize = new FileInfo(tr.Path).Length; } catch { }
-                    if (finalSize <= 0) finalSize = tr.Size;      // it is gone; use the last seen size
-
-                    if (tr.Size >= 64 * 1024)                     // ignore trivia
+                    bool exists = false;
+                    try
                     {
+                        if (File.Exists(finalPath))
+                        {
+                            exists = true;
+                            finalSize = new FileInfo(finalPath).Length;
+                        }
+                    }
+                    catch { }
+
+                    if (exists && (finalSize >= 64 * 1024 || tr.Size >= 64 * 1024))
+                    {
+                        if (finalSize <= 0) finalSize = tr.Size;
                         completed[plain] = finalSize;
                         Action<string, double, bool, long, long> c = Progress;
                         if (c != null) { try { c(plain, 1.0, true, finalSize, finalSize); } catch { } }
+                    }
+                    else
+                    {
+                        Action<string> cancel = Cancelled;
+                        if (cancel != null) { try { cancel(plain); } catch { } }
                     }
                 }
             }

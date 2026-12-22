@@ -146,84 +146,117 @@ namespace DynamicIsland
         private static bool baselined;
 
 
-        private static readonly string[] IgnoredProcesses = {
-            "audiodg", "svchost", "system", "idle", "registry", "csrss", "winlogon",
-            "xearaudiocenter_x64", "xearaudiocenter", "realtekaudioconsole",
+        private static readonly string[] ExactIgnoredProcesses = {
+            "audiodg", "svchost", "system", "idle", "registry", "csrss", "winlogon"
+        };
+
+        private static readonly string[] SubstringIgnoredProcesses = {
+            "xearaudiocenter", "realtekaudioconsole",
             "nahimic", "wavesmaxxaudio", "dolby", "sonicstudio", "rtkauduservice"
         };
 
         private static bool IsIgnored(string name)
         {
-            if (name.Length == 0) return true;
+            if (string.IsNullOrEmpty(name)) return true;
             string lower = name.ToLowerInvariant();
-            foreach (string s in IgnoredProcesses)
+            foreach (string s in ExactIgnoredProcesses)
+                if (lower == s) return true;
+            foreach (string s in SubstringIgnoredProcesses)
                 if (lower.IndexOf(s, StringComparison.Ordinal) >= 0) return true;
             return false;
         }
 
         /// <summary>
-        /// Reads the capture endpoint's session list. A process only has a session
-        /// here while it actually holds the microphone, so presence in this set is
-        /// the detection signal. (Session state is NOT usable: capture sessions
-        /// report state 0 even mid-capture, verified on this machine.)
+        /// Reads the capture endpoint's session list. Inactive zombie sessions held open at
+        /// startup by audio driver panels are baselined out, while sessions already in the
+        /// Active state (or any session appearing after startup) are reported immediately.
         /// </summary>
         private static void ReadMic(PrivacyState s)
         {
             object mgrObj = null;
+            IAudioSessionEnumerator list = null;
             try
             {
                 mgrObj = Audio.ActivateCapture(typeof(IAudioSessionManager2));
-                if (mgrObj == null) { baselined = false; return; }
+                if (mgrObj == null)
+                {
+                    baselined = false;
+                    baselinePids.Clear();
+                    return;
+                }
                 IAudioSessionManager2 mgr = (IAudioSessionManager2)mgrObj;
 
-                IAudioSessionEnumerator list;
                 if (mgr.GetSessionEnumerator(out list) != 0 || list == null) return;
                 int count;
                 if (list.GetCount(out count) != 0) return;
 
                 uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
                 List<uint> live = new List<uint>();
+                HashSet<uint> activePids = new HashSet<uint>();
+                Dictionary<uint, string> names = new Dictionary<uint, string>();
+
                 for (int i = 0; i < count; i++)
                 {
-                    IAudioSessionControl ctl;
-                    if (list.GetSession(i, out ctl) != 0 || ctl == null) continue;
-                    IAudioSessionControl2 c2 = ctl as IAudioSessionControl2;
-                    if (c2 == null) continue;
-                    uint pid;
-                    if (c2.GetProcessId(out pid) != 0) continue;
-                    if (pid == 0 || pid == 4) continue;   // 0 = unnamed session, 4 = System
-                    string name = ProcessName(pid);
-                    if (IsIgnored(name)) continue;
-                    if (!live.Contains(pid)) live.Add(pid);
+                    IAudioSessionControl ctl = null;
+                    try
+                    {
+                        if (list.GetSession(i, out ctl) != 0 || ctl == null) continue;
+                        IAudioSessionControl2 c2 = ctl as IAudioSessionControl2;
+                        if (c2 == null) continue;
+                        uint pid;
+                        if (c2.GetProcessId(out pid) != 0) continue;
+                        if (pid == 0 || pid == 4) continue;   // 0 = unnamed session, 4 = System
+                        string name;
+                        if (!names.TryGetValue(pid, out name))
+                        {
+                            name = ProcessName(pid);
+                            names[pid] = name;
+                        }
+                        if (IsIgnored(name)) continue;
+
+                        int state;
+                        if (c2.GetState(out state) == 0 && state == AudioSessionStateActive)
+                            activePids.Add(pid);
+
+                        if (!live.Contains(pid)) live.Add(pid);
+                    }
+                    finally { Release(ctl); }
                 }
 
                 if (!baselined)
                 {
                     baselined = true;
-                    foreach (uint pid in live) { if (pid != self) baselinePids.Add(pid); }
-                    return;                       // first pass only establishes the baseline
+                    baselinePids.Clear();
+                    // Only baseline non-active sessions at startup; actively capturing apps are reported right away.
+                    foreach (uint pid in live)
+                        if (pid != self && !activePids.Contains(pid)) baselinePids.Add(pid);
                 }
-                // note: our own process is intentionally NOT baselined (see ReadMic)
 
-                // forget anything that no longer has a session, so a process that
-                // later starts capturing is reported again
+                // forget anything that no longer has a session, or that transitioned to Active
                 List<uint> stale = new List<uint>();
-                foreach (uint pid in baselinePids) if (!live.Contains(pid)) stale.Add(pid);
+                foreach (uint pid in baselinePids)
+                    if (!live.Contains(pid) || activePids.Contains(pid)) stale.Add(pid);
                 foreach (uint pid in stale) baselinePids.Remove(pid);
 
                 int n = 0;
                 foreach (uint pid in live)
                 {
                     if (baselinePids.Contains(pid)) continue;      // was already there and idle
+                    string name;
+                    if (!names.TryGetValue(pid, out name)) name = ProcessName(pid);
                     CaptureUser u = new CaptureUser();
-                    u.Name = ProcessName(pid);
+                    u.Name = name;
                     u.Kind = CaptureKind.Microphone;
                     u.StartedAt = DateTime.Now.Ticks + n++;
                     s.Mic.Add(u);
                 }
             }
             catch { }
-            finally { Release(mgrObj); }
+            finally
+            {
+                Release(list);
+                Release(mgrObj);
+            }
         }
         private static void Release(object o)
         {

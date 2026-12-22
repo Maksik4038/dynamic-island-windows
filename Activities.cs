@@ -21,6 +21,7 @@ namespace DynamicIsland
         public ActivityKind Kind;
         public string Label = "";
         public string Detail = "";        // device id, notification body, ...
+        public string SubKind = "";       // device transport kind ("USB", "Bluetooth", ...)
         public System.Drawing.Bitmap Icon;   // optional app icon (owned by the activity)
         public double Progress01 = -1;       // downloads: 0..1, or -1 when unknown
         public long GotBytes;
@@ -31,6 +32,8 @@ namespace DynamicIsland
         public TimeSpan Elapsed;          // stopwatch: counted up
         public TimeSpan Duration;         // timer/alarm: total
         public DateTime LastTick = DateTime.Now;
+        public DateTime StartedAt = DateTime.Now;
+        public TimeSpan BaseElapsed = TimeSpan.Zero;
 
         // ---- lifecycle ----
         public bool Finished;             // timer reached zero / alarm rang
@@ -91,6 +94,8 @@ namespace DynamicIsland
     {
         private readonly List<Activity> items = new List<Activity>();
         private readonly object gate = new object();
+        private readonly object statusGate = new object();
+        private string lastStatusText;
 
         /// <summary>
         /// Optional status sink. The running island writes a small text file here so
@@ -100,7 +105,8 @@ namespace DynamicIsland
 
         private void WriteStatus()
         {
-            if (string.IsNullOrEmpty(StatusPath)) return;
+            string path = StatusPath;
+            if (string.IsNullOrEmpty(path)) return;
             try
             {
                 Activity a = Current();
@@ -128,7 +134,13 @@ namespace DynamicIsland
                     sb.AppendLine("remaining=" + Clock.FormatLong(a.Remaining));
                     sb.AppendLine("elapsed=" + Clock.FormatLong(a.Elapsed));
                 }
-                File.WriteAllText(StatusPath, sb.ToString());
+                string text = sb.ToString();
+                lock (statusGate)
+                {
+                    if (string.Equals(text, lastStatusText, StringComparison.Ordinal)) return;
+                    lastStatusText = text;
+                    File.WriteAllText(path, text);
+                }
             }
             catch { }
         }
@@ -150,6 +162,7 @@ namespace DynamicIsland
         {
             lock (gate)
             {
+                DateTime now = DateTime.Now;
                 Activity a = Find(ActivityKind.Stopwatch);
                 if (a == null)
                 {
@@ -157,10 +170,16 @@ namespace DynamicIsland
                     a.Kind = ActivityKind.Stopwatch;
                     a.Label = "Stopwatch";
                     a.Elapsed = TimeSpan.Zero;
+                    a.BaseElapsed = TimeSpan.Zero;
                     items.Add(a);
                 }
+                else if (!a.Running)
+                {
+                    a.BaseElapsed = a.Elapsed;
+                }
                 a.Running = true;
-                a.LastTick = DateTime.Now;
+                a.StartedAt = now;
+                a.LastTick = now;
                 a.Acknowledged = false;
             }
             Notify();
@@ -170,10 +189,37 @@ namespace DynamicIsland
         {
             lock (gate)
             {
+                DateTime now = DateTime.Now;
                 Activity a = Find(ActivityKind.Stopwatch);
-                if (a == null) { StartStopwatch(); return; }
-                a.Running = !a.Running;
-                a.LastTick = DateTime.Now;
+                if (a == null)
+                {
+                    a = new Activity();
+                    a.Kind = ActivityKind.Stopwatch;
+                    a.Label = "Stopwatch";
+                    a.Elapsed = TimeSpan.Zero;
+                    a.BaseElapsed = TimeSpan.Zero;
+                    a.Running = true;
+                    a.StartedAt = now;
+                    a.LastTick = now;
+                    items.Add(a);
+                }
+                else
+                {
+                    if (a.Running)
+                    {
+                        TimeSpan delta = now - a.StartedAt;
+                        if (delta > TimeSpan.Zero) a.Elapsed = a.BaseElapsed + delta;
+                        a.BaseElapsed = a.Elapsed;
+                        a.Running = false;
+                    }
+                    else
+                    {
+                        a.BaseElapsed = a.Elapsed;
+                        a.StartedAt = now;
+                        a.Running = true;
+                    }
+                    a.LastTick = now;
+                }
             }
             Notify();
         }
@@ -184,9 +230,12 @@ namespace DynamicIsland
             {
                 Activity a = Find(ActivityKind.Stopwatch);
                 if (a == null) return;
+                DateTime now = DateTime.Now;
                 a.Elapsed = TimeSpan.Zero;
+                a.BaseElapsed = TimeSpan.Zero;
+                a.StartedAt = now;
                 a.Running = false;
-                a.LastTick = DateTime.Now;
+                a.LastTick = now;
             }
             Notify();
         }
@@ -205,14 +254,17 @@ namespace DynamicIsland
             if (duration <= TimeSpan.Zero) duration = TimeSpan.FromMinutes(1);
             lock (gate)
             {
+                DateTime now = DateTime.Now;
                 Remove(ActivityKind.Timer);
                 Activity a = new Activity();
                 a.Kind = ActivityKind.Timer;
                 a.Label = label == null || label.Length == 0 ? "Timer" : label;
                 a.Duration = duration;
                 a.Elapsed = TimeSpan.Zero;
+                a.BaseElapsed = TimeSpan.Zero;
                 a.Running = true;
-                a.LastTick = DateTime.Now;
+                a.StartedAt = now;
+                a.LastTick = now;
                 items.Add(a);
             }
             Notify();
@@ -222,10 +274,28 @@ namespace DynamicIsland
         {
             lock (gate)
             {
+                DateTime now = DateTime.Now;
                 Activity a = Find(ActivityKind.Timer);
                 if (a == null) return;
                 if (a.Finished) { Remove(ActivityKind.Timer); }
-                else { a.Running = !a.Running; a.LastTick = DateTime.Now; }
+                else
+                {
+                    if (a.Running)
+                    {
+                        TimeSpan delta = now - a.StartedAt;
+                        if (delta > TimeSpan.Zero) a.Elapsed = a.BaseElapsed + delta;
+                        if (a.Elapsed > a.Duration) a.Elapsed = a.Duration;
+                        a.BaseElapsed = a.Elapsed;
+                        a.Running = false;
+                    }
+                    else
+                    {
+                        a.BaseElapsed = a.Elapsed;
+                        a.StartedAt = now;
+                        a.Running = true;
+                    }
+                    a.LastTick = now;
+                }
             }
             Notify();
         }
@@ -236,10 +306,13 @@ namespace DynamicIsland
             {
                 Activity a = Find(ActivityKind.Timer);
                 if (a == null) return;
+                DateTime now = DateTime.Now;
                 a.Elapsed = TimeSpan.Zero;
+                a.BaseElapsed = TimeSpan.Zero;
+                a.StartedAt = now;
                 a.Finished = false;
                 a.Running = false;
-                a.LastTick = DateTime.Now;
+                a.LastTick = now;
             }
             Notify();
         }
@@ -251,11 +324,14 @@ namespace DynamicIsland
             {
                 Activity a = Find(ActivityKind.Timer);
                 if (a == null) return;
+                DateTime now = DateTime.Now;
                 if (a.Finished)
                 {
                     a.Finished = false;
                     a.Duration = extra;
                     a.Elapsed = TimeSpan.Zero;
+                    a.BaseElapsed = TimeSpan.Zero;
+                    a.StartedAt = now;
                     a.Running = true;
                     a.Label = "Snoozed";
                 }
@@ -263,7 +339,7 @@ namespace DynamicIsland
                 {
                     a.Duration = a.Duration + extra;
                 }
-                a.LastTick = DateTime.Now;
+                a.LastTick = now;
             }
             Notify();
         }
@@ -277,16 +353,46 @@ namespace DynamicIsland
         // ---------------------------------------------------------------- alarm
         public Activity Alarm { get { lock (gate) return Find(ActivityKind.Alarm); } }
 
+        /// <summary>Arms an alarm for the next occurrence of timeOfDay. Silent until it rings.</summary>
+        public void ScheduleAlarm(TimeSpan timeOfDay, string label)
+        {
+            TimeSpan wait = ActivityGrammar.UntilNext(timeOfDay);
+            string timeText = string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}",
+                timeOfDay.Hours, timeOfDay.Minutes);
+            lock (gate)
+            {
+                DateTime now = DateTime.Now;
+                Remove(ActivityKind.Alarm);
+                Activity a = new Activity();
+                a.Kind = ActivityKind.Alarm;
+                a.Label = string.IsNullOrEmpty(label) ? ("Alarm " + timeText) : label;
+                a.Detail = timeText;
+                a.Duration = wait;
+                a.Elapsed = TimeSpan.Zero;
+                a.BaseElapsed = TimeSpan.Zero;
+                a.StartedAt = now;
+                a.LastTick = now;
+                a.Finished = false;
+                a.Running = true;
+                items.Add(a);
+            }
+            Notify();
+        }
+
         public void RingAlarm(TimeSpan at, string label)
         {
             lock (gate)
             {
+                DateTime now = DateTime.Now;
                 Remove(ActivityKind.Alarm);
                 Activity a = new Activity();
                 a.Kind = ActivityKind.Alarm;
                 a.Label = label == null || label.Length == 0 ? "Alarm" : label;
                 a.Duration = at;
                 a.Elapsed = at;
+                a.BaseElapsed = at;
+                a.StartedAt = now;
+                a.LastTick = now;
                 a.Finished = true;
                 a.Running = false;
                 items.Add(a);
@@ -301,12 +407,15 @@ namespace DynamicIsland
             {
                 Activity a = Find(ActivityKind.Alarm);
                 if (a == null) return;
+                DateTime now = DateTime.Now;
                 a.Finished = false;
                 a.Duration = extra;
                 a.Elapsed = TimeSpan.Zero;
+                a.BaseElapsed = TimeSpan.Zero;
+                a.StartedAt = now;
                 a.Running = true;
                 a.Label = "Snoozed";
-                a.LastTick = DateTime.Now;
+                a.LastTick = now;
             }
             Notify();
         }
@@ -369,7 +478,8 @@ namespace DynamicIsland
                 a.GotBytes = got;
                 a.TotalBytes = total;
                 a.Finished = false;
-                a.ExpiresAt = DateTime.MaxValue;
+                // auto-expire if a browser download stalls or is cancelled silently
+                a.ExpiresAt = DateTime.Now.AddSeconds(45);
             }
             Notify();
         }
@@ -399,7 +509,7 @@ namespace DynamicIsland
                 Activity old = Find(ActivityKind.AppLaunch);
                 if (old != null)
                 {
-                    if (old.Icon != null && !ReferenceEquals(old.Icon, icon)) { try { old.Icon.Dispose(); } catch { } }
+                    if (ReferenceEquals(old.Icon, icon)) old.Icon = null;
                     Remove(ActivityKind.AppLaunch);
                 }
                 Activity a = new Activity();
@@ -470,11 +580,18 @@ namespace DynamicIsland
         /// <summary>Pushes a device-connection notice (USB / Bluetooth).</summary>
         public void NotifyDevice(string title, string detail, int batteryPercent, bool charging, int seconds)
         {
+            NotifyDevice(title, "", detail, batteryPercent, charging, seconds);
+        }
+
+        /// <summary>Pushes a device-connection notice with an explicit transport kind.</summary>
+        public void NotifyDevice(string title, string kind, string detail, int batteryPercent, bool charging, int seconds)
+        {
             lock (gate)
             {
                 Activity a = new Activity();
                 a.Kind = ActivityKind.Device;
                 a.Label = title == null ? "Device" : title;
+                a.SubKind = kind == null ? "" : kind;
                 a.Detail = detail == null ? "" : detail;
                 a.Duration = TimeSpan.FromSeconds(batteryPercent);
                 a.Running = charging;
@@ -493,7 +610,11 @@ namespace DynamicIsland
 
         public void DismissAll()
         {
-            lock (gate) items.Clear();
+            lock (gate)
+            {
+                for (int i = 0; i < items.Count; i++) DisposeItem(items[i]);
+                items.Clear();
+            }
             Notify();
         }
 
@@ -544,7 +665,7 @@ namespace DynamicIsland
             get { lock (gate) return items.Count > 0; }
         }
 
-        /// <summary>Advances all timers by the given delta. Call from the UI thread.</summary>
+        /// <summary>Advances all timers using wall-clock time. Call from the UI thread.</summary>
         public void Update(double dt)
         {
             bool changed = false;
@@ -557,6 +678,7 @@ namespace DynamicIsland
 
                     if (a.ExpiresAt != DateTime.MaxValue && now >= a.ExpiresAt)
                     {
+                        DisposeItem(a);
                         items.RemoveAt(i);
                         changed = true;
                         continue;
@@ -564,22 +686,28 @@ namespace DynamicIsland
 
                     if (!a.Running) { a.LastTick = now; continue; }
 
-                    TimeSpan step = now - a.LastTick;
+                    TimeSpan wall = now - a.StartedAt;
+                    if (wall < TimeSpan.Zero)
+                    {
+                        // system clock moved backward: re-anchor without losing accumulated time
+                        a.BaseElapsed = a.Elapsed;
+                        a.StartedAt = now;
+                        wall = TimeSpan.Zero;
+                    }
                     a.LastTick = now;
-                    if (step < TimeSpan.Zero) step = TimeSpan.Zero;
-                    if (step > TimeSpan.FromSeconds(5)) step = TimeSpan.FromSeconds(5);  // ignore sleep
 
                     if (a.Kind == ActivityKind.Stopwatch)
                     {
-                        a.Elapsed = a.Elapsed + step;
+                        a.Elapsed = a.BaseElapsed + wall;
                         changed = true;
                     }
                     else if (a.Kind == ActivityKind.Timer || a.Kind == ActivityKind.Alarm)
                     {
-                        a.Elapsed = a.Elapsed + step;
+                        a.Elapsed = a.BaseElapsed + wall;
                         if (a.Elapsed >= a.Duration)
                         {
                             a.Elapsed = a.Duration;
+                            a.BaseElapsed = a.Duration;
                             a.Finished = true;
                             a.Running = false;
                         }
@@ -591,6 +719,15 @@ namespace DynamicIsland
         }
 
         // ------------------------------------------------------------- internals
+        private static void DisposeItem(Activity a)
+        {
+            if (a != null && a.Icon != null)
+            {
+                try { a.Icon.Dispose(); } catch { }
+                a.Icon = null;
+            }
+        }
+
         private Activity Find(ActivityKind kind)
         {
             foreach (Activity a in items) if (a.Kind == kind) return a;
@@ -637,12 +774,27 @@ namespace DynamicIsland
 
         private void Remove(ActivityKind kind)
         {
-            for (int i = items.Count - 1; i >= 0; i--) if (items[i].Kind == kind) items.RemoveAt(i);
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                if (items[i].Kind == kind)
+                {
+                    DisposeItem(items[i]);
+                    items.RemoveAt(i);
+                }
+            }
         }
 
         private void RemoveFirst(ActivityKind kind)
         {
-            for (int i = 0; i < items.Count; i++) if (items[i].Kind == kind) { items.RemoveAt(i); return; }
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i].Kind == kind)
+                {
+                    DisposeItem(items[i]);
+                    items.RemoveAt(i);
+                    return;
+                }
+            }
         }
     }
 }
